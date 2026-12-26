@@ -69,6 +69,18 @@ const CAREER = (() => {
   }
   const HIDDEN_HINT = '？？？（在对局中自会知晓）';
 
+  /* 生涯统计表字段清单（供 uix.showCareer 渲染；含道具体系 2.0 全部 7 项指标） */
+  const STAT_ROWS = [
+    ['完成局数', 'games'], ['胜场', 'wins'], ['最长连胜', 'bestStreak'], ['最快夺冠（回合）', 'fastestWin'],
+    ['累计收租', 'rentGot', true], ['累计缴租', 'rentPaid', true], ['单局最高收租', 'bestMatchRent', true], ['单次最高收租', 'rentBest', true],
+    ['单局现金峰值', 'peakMoney', true], ['单局资产峰值', 'bestWorth', true], ['入狱次数', 'jailed'], ['刑满释放', 'served'],
+    ['交保释金', 'bail'], ['使用出狱许可证', 'bailCardUsed'], ['购地', 'bought'], ['建筑升级', 'upgrades'], ['城堡落成', 'lv4'],
+    ['拍卖竞得', 'auctionWins'], ['同色垄断', 'monopolies'], ['经过起点', 'passStart'], ['乘坐专机', 'flights'], ['放置路障', 'blocksSet'],
+    ['撞上路障', 'blocksHit'], ['拆迁令', 'demos'], ['使用道具', 'propsUsed'], ['清障车除障', 'sweeps'], ['窃贼卡得手', 'steals'],
+    ['保险单免拆', 'insuredSave'], ['收租令击穿', 'pierce'], ['私房钱保底', 'piggySave'], ['加急施工', 'rushes'], ['致人入狱', 'jailCaused'],
+    ['抽卡', 'cards'], ['奖池所得', 'potWon', true], ['踩中幸运格', 'luckyHits'], ['掷出 6 点', 'sixes'], ['破产', 'bankrupt'], ['认输', 'resigned'],
+  ];
+
   /* 特殊成就：未解锁前只显示提示语；prog 可选，返回 [当前, 目标] 用于进度条；hidden=true 的隐藏款未解锁时连 hint 也不显示（uix.renderSpecial） */
   const SPECIALS = [
     { id: 'sp_comeback', name: '东山再起', icon: '🔥', rarity: 4, hint: '生涯破产过之后，再度夺冠', cond: s => s.comebackWins >= 1 },
@@ -77,8 +89,8 @@ const CAREER = (() => {
     { id: 'sp_streak3', name: '三连庄', icon: '🀄', rarity: 3, hint: '连续 3 局夺冠', cond: s => s.bestStreak >= 3, prog: s => [s.bestStreak, 3] },
     { id: 'sp_streak5', name: '五连庄', icon: '🀄', rarity: 5, hint: '连续 5 局夺冠', cond: s => s.bestStreak >= 5, prog: s => [s.bestStreak, 5] },
     { id: 'sp_blitz', name: '闪电富豪', icon: '⚡', rarity: 5, hint: '15 回合内夺冠', cond: s => s.fastestWin > 0 && s.fastestWin <= 15 },
-    { id: 'sp_unbroken', name: '不败金身', icon: '🛡️', rarity: 3, hint: '连续 10 局不破产', cond: s => s.safeStreak >= 10, prog: s => [s.safeStreak, 10] },
-    { id: 'sp_lawful', name: '守法公民', icon: '😇', rarity: 5, hint: '连续 10 局不进监狱', cond: s => s.freeStreak >= 10, prog: s => [s.freeStreak, 10] },
+    { id: 'sp_unbroken', name: '不败金身', icon: '🛡️', rarity: 3, hint: '连续 10 局不破产不认输', cond: s => s.safeStreak >= 10, prog: s => [s.safeStreak, 10] },
+    { id: 'sp_lawful', name: '守法公民', icon: '😇', rarity: 5, hint: '连续 10 局完赛且不进监狱', cond: s => s.freeStreak >= 10, prog: s => [s.freeStreak, 10] },
     { id: 'sp_sixes', name: '六六大顺', icon: '🎲', rarity: 2, hint: '累计掷出 66 个 6 点', cond: s => s.sixes >= 66, prog: s => [s.sixes, 66] },
     { id: 'sp_escape', name: '越狱专家', icon: '🎫', rarity: 2, hint: '使用出狱许可证 5 次', cond: s => s.bailCardUsed >= 5, prog: s => [s.bailCardUsed, 5] },
     { id: 'sp_demo', name: '拆迁办主任', icon: '💣', rarity: 2, hint: '使用拆迁令 10 次', cond: s => s.demos >= 10, prog: s => [s.demos, 10] },
@@ -87,10 +99,16 @@ const CAREER = (() => {
     { id: 'sp_block', name: '路霸', icon: '🚧', rarity: 2, hint: '放置路障 20 次', cond: s => s.blocksSet >= 20, prog: s => [s.blocksSet, 20] },
     { id: 'sp_peak', name: '首富时刻', icon: '👑', rarity: 3, hint: '单局手握现金 30 万', cond: s => s.peakMoney >= 300000, prog: s => [s.peakMoney, 300000], money: true },
     { id: 'sp_laps', name: '起点常客', icon: '🚩', rarity: 1, hint: '累计经过起点 100 次', cond: s => s.passStart >= 100, prog: s => [s.passStart, 100] },
+    /* —— 道具体系 2.0 专属成就 —— */
+    { id: 'sp_sweeper', name: '拆弹专家', icon: '🚛', rarity: 2, hint: '累计用清障车拆除 5 个路障', cond: s => s.sweeps >= 5, prog: s => [s.sweeps, 5] },
+    { id: 'sp_thief', name: '江洋大盗', icon: '🦝', rarity: 3, hint: '累计用窃贼卡偷取 5 件道具', cond: s => s.steals >= 5, prog: s => [s.steals, 5] },
+    { id: 'sp_insured', name: '未雨绸缪', icon: '📋', rarity: 2, hint: '保险单累计保住建筑 3 次', cond: s => s.insuredSave >= 3, prog: s => [s.insuredSave, 3] },
+    { id: 'sp_pierce', name: '铁腕房东', icon: '📢', rarity: 3, hint: '强制收租令累计击穿护身符 3 次', cond: s => s.pierce >= 3, prog: s => [s.pierce, 3] },
+    { id: 'sp_piggy', name: '稳如泰山', icon: '🐷', rarity: 3, hint: '私房钱累计避开均富卡 3 次', cond: s => s.piggySave >= 3, prog: s => [s.piggySave, 3] },
     /* —— 净化心灵彩蛋（隐藏款） —— */
-    { id: 'sp_purify', name: '净化心灵', icon: '🕊️', rarity: 4, hidden: true, hint: HIDDEN_HINT, desc: '心灵净化者：同一局致三人入狱，被强制送去净化心灵', cond: () => (honorState().eggSeen | 0) >= 1 },
-    { id: 'sp_dishonor', name: '失信人员', icon: '🚫', rarity: 1, hidden: true, hint: HIDDEN_HINT, desc: '净化心灵中途逃离页面，被记入诚信档案（勿效仿）', cond: () => (honorState().violated | 0) >= 1 },
-    { id: 'sp_reformed', name: '改过自新', icon: '🌱', rarity: 5, hidden: true, hint: HIDDEN_HINT, desc: '净化心灵之后，整局再未致任何人入狱', cond: () => (honorState().reformed | 0) >= 1 },
+    { id: 'sp_purify', name: '净化心灵', icon: '🕊️', rarity: 4, hidden: true, hint: HIDDEN_HINT, desc: '心灵净化者：同一局致三人入狱，被强制送去净化心灵', cond: () => toInt(honorState().eggSeen) >= 1 },
+    { id: 'sp_dishonor', name: '失信人员', icon: '🚫', rarity: 1, hidden: true, hint: HIDDEN_HINT, desc: '净化心灵中途逃离页面，被记入诚信档案（勿效仿）', cond: () => toInt(honorState().violated) >= 1 },
+    { id: 'sp_reformed', name: '改过自新', icon: '🌱', rarity: 5, hidden: true, hint: HIDDEN_HINT, desc: '净化心灵之后，整局再未致任何人入狱', cond: () => toInt(honorState().reformed) >= 1 },
   ];
 
   const CATALOG = [];
@@ -104,45 +122,93 @@ const CAREER = (() => {
   const BY_ID = {};
   CATALOG.forEach(t => { BY_ID[t.id] = t; });
   function byId(id) { return (id && BY_ID[id]) || null; }
+  function toInt(v) { const n = Number(v); return (isFinite(n) && n > 0) ? Math.floor(n) : 0; }
 
-  /* ---------- 档案持久化 ---------- */
+  /* ---------- 档案持久化与 Schema 迁移 ---------- */
   let cache = null;
+  let quotaWarned = false;
+  function migrate(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = Object.assign({}, raw);
+    const v = Number(raw.v) || 0;
+    if (v < 1) {
+      // v0 -> v1：确保基础计数与称号表存在
+      if (!out.titles || typeof out.titles !== 'object' || Array.isArray(out.titles)) out.titles = {};
+    }
+    return out;
+  }
+  function sanitizeTitles(rawTitles) {
+    const clean = {};
+    if (!rawTitles || typeof rawTitles !== 'object' || Array.isArray(rawTitles)) return clean;
+    Object.keys(rawTitles).forEach(k => {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+      if (!BY_ID[k]) return;
+      const ts = Number(rawTitles[k]);
+      if (rawTitles[k] === true) clean[k] = Date.now();
+      else if (isFinite(ts) && ts > 0) clean[k] = Math.floor(ts);
+    });
+    return clean;
+  }
   function load() {
     if (cache) return cache;
     let raw = null;
     try { raw = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { raw = null; }
-    const p = Object.assign({}, DEFAULTS, (raw && typeof raw === 'object') ? raw : {});
-    Object.keys(DEFAULTS).forEach(k => { if (typeof p[k] !== 'number' || !isFinite(p[k]) || p[k] < 0) p[k] = DEFAULTS[k]; });
-    if (!p.titles || typeof p.titles !== 'object' || Array.isArray(p.titles)) p.titles = {};
+    const migrated = migrate(raw);
+    const p = Object.assign({}, DEFAULTS, migrated);
+    Object.keys(DEFAULTS).forEach(k => {
+      const n = Number(p[k]);
+      p[k] = (typeof p[k] === 'number' && isFinite(n) && n >= 0) ? Math.floor(n) : DEFAULTS[k];
+    });
+    p.titles = sanitizeTitles(migrated.titles);
     if (typeof p.equipped !== 'string' || !byId(p.equipped) || !p.titles[p.equipped]) p.equipped = null;
     p.pinned = !!p.pinned;
     p.lastToken = (typeof p.lastToken === 'string') ? p.lastToken : null;
-    if (!p.created) p.created = Date.now();
-    p.v = VERSION;
+    p.created = (typeof p.created === 'number' && isFinite(p.created) && p.created > 0) ? Math.floor(p.created) : Date.now();
+    p.v = Math.max(VERSION, toInt(migrated.v) || VERSION);
     cache = p;
     return p;
   }
   function save(p) {
     cache = p;
-    try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) { /* 存储满/禁用：本局不落盘，不影响对局 */ }
+    try {
+      localStorage.setItem(KEY, JSON.stringify(p));
+    } catch (e) {
+      if (!quotaWarned) {
+        quotaWarned = true;
+        try {
+          if (typeof ui !== 'undefined' && ui && typeof ui.toast === 'function') {
+            ui.toast('⚠️ 本地存储空间不足或已禁用，本次生涯进度未能保存', '⚠️');
+          }
+        } catch (e2) { /* ignore */ }
+      }
+    }
   }
   function reset() {
     cache = null;
+    quotaWarned = false;
     try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
   }
 
   /* ---------- 本机座位判定 ----------
-   * 联机客机 = NET.mySeat；联机房主 / 单机 / 同屏 = 大厅点选角色所在座位（G.localIdx）；观战 = -1 */
+   * 优先使用 G.localIdx；联机客机绝不回退到 Seat 0（房主），防 NET.destroy() 竞态串位；观战 = -1 */
   function localSeat() {
     try {
       if (typeof G === 'undefined' || !G.players || !G.players.length) return -1;
       const net = (typeof NET !== 'undefined') ? NET : null;
       if (net && net.active) {
-        if (!net.isHost) return (net.mySeat >= 0 && G.players[net.mySeat]) ? net.mySeat : -1;
-        if (G.localIdx >= 0 && G.players[G.localIdx]) return G.localIdx;
+        if (!net.isHost) {
+          if (net.mySeat >= 0 && G.players[net.mySeat]) return net.mySeat;
+          return (G.localIdx >= 0 && G.players[G.localIdx]) ? G.localIdx : -1;
+        }
+        if (G.localIdx >= 0 && G.players[G.localIdx] && !G.players[G.localIdx].ai && !(typeof net.isRemoteSeat === 'function' && net.isRemoteSeat(G.localIdx))) {
+          return G.localIdx;
+        }
         return G.players.findIndex(p => !p.ai && !(typeof net.isRemoteSeat === 'function' && net.isRemoteSeat(p.idx)));
       }
-      if (G.localIdx >= 0 && G.players[G.localIdx]) return G.localIdx;
+      if (typeof window !== 'undefined' && window.__netGuest) {
+        return (G.localIdx >= 0 && G.players[G.localIdx]) ? G.localIdx : -1;
+      }
+      if (G.localIdx >= 0 && G.players[G.localIdx] && !G.players[G.localIdx].ai) return G.localIdx;
       return G.players.findIndex(p => !p.ai);
     } catch (e) { return -1; }
   }
@@ -153,7 +219,7 @@ const CAREER = (() => {
     CATALOG.forEach(t => {
       if (p.titles[t.id]) return;
       let ok = false;
-      try { ok = t.cond ? !!t.cond(p) : ((p[t.stat] | 0) >= t.need); } catch (e) { ok = false; }
+      try { ok = t.cond ? !!t.cond(p) : (toInt(p[t.stat]) >= t.need); } catch (e) { ok = false; }
       if (ok) out.push(t);
     });
     return out;
@@ -180,7 +246,8 @@ const CAREER = (() => {
 
       const me = G.players[seat];
       const st = (G.stats && G.stats[seat]) || {};
-      const won = !!(ranking && ranking[0] && ranking[0].idx === seat && me.alive);
+      const resigned = toInt(st.resigned) > 0;
+      const won = !!(ranking && ranking[0] && ranking[0].idx === seat && me.alive && !resigned);
       const hadBankrupt = p.bankrupt > 0;
 
       p.games += 1;
@@ -189,19 +256,21 @@ const CAREER = (() => {
         p.streak += 1;
         p.bestStreak = Math.max(p.bestStreak, p.streak);
         if (hadBankrupt) p.comebackWins += 1;
-        const r = G.round | 0;
+        const r = toInt(G.round);
         if (r > 0 && (!p.fastestWin || r < p.fastestWin)) p.fastestWin = r;
       } else {
         p.streak = 0;
       }
-      SUM_KEYS.forEach(k => { p[k] += Math.max(0, st[k] | 0); });
-      p.bestMatchRent = Math.max(p.bestMatchRent, st.rentGot | 0);
-      p.rentBest = Math.max(p.rentBest, st.rentBest | 0);
-      p.peakMoney = Math.max(p.peakMoney, st.peakMoney | 0, me.money | 0);
-      const worth = (typeof netWorth === 'function') ? (netWorth(me) | 0) : (me.money | 0);
+      SUM_KEYS.forEach(k => { p[k] += toInt(st[k]); });
+      p.bestMatchRent = Math.max(p.bestMatchRent, toInt(st.rentGot));
+      p.rentBest = Math.max(p.rentBest, toInt(st.rentBest));
+      p.peakMoney = Math.max(p.peakMoney, toInt(st.peakMoney), toInt(me.money));
+      const worth = (typeof netWorth === 'function') ? toInt(netWorth(me)) : toInt(me.money);
       p.bestWorth = Math.max(p.bestWorth, worth);
-      p.safeStreak = (st.bankrupt | 0) ? 0 : p.safeStreak + 1;
-      p.freeStreak = (st.jailed | 0) ? 0 : p.freeStreak + 1;
+      /* 认输按破产处理：打破不败金身，且不得凭开局认输刷守法公民连胜 */
+      p.safeStreak = (toInt(st.bankrupt) > 0 || resigned) ? 0 : p.safeStreak + 1;
+      if (toInt(st.jailed) > 0) p.freeStreak = 0;
+      else if (!resigned) p.freeStreak += 1;
       p.lastToken = token;
       p.updated = Date.now();
 
@@ -238,9 +307,13 @@ const CAREER = (() => {
     if (!t) return null;
     if (t.cond) {
       if (!t.prog) return null;
-      try { const r = t.prog(p); return { cur: Math.min(r[0] | 0, r[1]), need: r[1], pct: Math.min(100, Math.round((r[0] | 0) / r[1] * 100)) }; } catch (e) { return null; }
+      try {
+        const r = t.prog(p);
+        const cur = toInt(r[0]);
+        return { cur: Math.min(cur, r[1]), need: r[1], pct: Math.min(100, Math.round(cur / r[1] * 100)) };
+      } catch (e) { return null; }
     }
-    const cur = p[t.stat] | 0;
+    const cur = toInt(p[t.stat]);
     return { cur: Math.min(cur, t.need), need: t.need, pct: Math.min(100, Math.round(cur / t.need * 100)) };
   }
   /* 轨道状态：已达阶数、下一阶与其进度 */
@@ -249,13 +322,14 @@ const CAREER = (() => {
     const tiers = CATALOG.filter(t => t.track === tr.id);
     const reached = tiers.filter(t => p.titles[t.id]).length;
     const next = tiers[reached] || null;
-    return { tiers, reached, total: tiers.length, current: reached ? tiers[reached - 1] : null, next, prog: next ? progress(next, p) : null, value: p[tr.stat] | 0 };
+    return { tiers, reached, total: tiers.length, current: reached ? tiers[reached - 1] : null, next, prog: next ? progress(next, p) : null, value: toInt(p[tr.stat]) };
   }
 
   /* ---------- 渲染助手 ---------- */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function fmtNum(n, money) {
-    n = n | 0;
+    const v = Number(n);
+    n = isFinite(v) ? Math.floor(v) : 0;
     if (n >= 10000) { const w = n / 10000; return (Math.abs(w - Math.round(w)) < 1e-9 ? String(Math.round(w)) : w.toFixed(1)) + '万'; }
     return money ? ('$' + n.toLocaleString('en-US')) : String(n);
   }
@@ -531,6 +605,50 @@ const CAREER = (() => {
       <path d="M32 32 c6 -1 9 -5 9 -10 c-5 0 -9 3 -9 10z" fill="#8fe39f" stroke="#2f6b2b" stroke-width="1"/>
       <g fill="${PAL.goldL}"><circle cx="24" cy="16" r="1.4"/><circle cx="40" cy="14" r="1.2"/><circle cx="34" cy="12" r="1"/></g>
     </g>`,
+    /* 拆弹专家：清障车铲起路障 */
+    sp_sweeper: `<g>
+      <rect x="16" y="25" width="24" height="14" rx="2.5" fill="${PAL.blue}" stroke="#1c4478" stroke-width="1.3"/>
+      <rect x="38" y="29" width="10" height="10" rx="2" fill="${PAL.sky}" stroke="#1c4478" stroke-width="1.2"/>
+      <path d="M12 39 l5 -10 h4 l-3 10z" fill="${PAL.gold}" stroke="${PAL.goldD}" stroke-width="1.2"/>
+      <circle cx="24" cy="41" r="4" fill="#1c232b" stroke="${PAL.steel}" stroke-width="1.3"/>
+      <circle cx="42" cy="41" r="4" fill="#1c232b" stroke="${PAL.steel}" stroke-width="1.3"/>
+      <rect x="20" y="16" width="16" height="6" rx="1" fill="#f5f0e2" stroke="${PAL.red}" stroke-width="1.2"/>
+      <path d="M24 16 l-3 6 M30 16 l-3 6" stroke="${PAL.red}" stroke-width="2"/>
+    </g>`,
+    /* 江洋大盗：蒙面眼罩 + 道具袋 */
+    sp_thief: `<g>
+      <path d="M22 44 c-4 0 -7 -4 -6 -9 l3 -11 h26 l3 11 c1 5 -2 9 -6 9z" fill="#6b4a2b" stroke="#3c2612" stroke-width="1.4"/>
+      <path d="M24 24 l-3 -7 h22 l-3 7" fill="#8a623c" stroke="#3c2612" stroke-width="1.2"/>
+      <rect x="23" y="22" width="18" height="3.5" rx="1.5" fill="${PAL.gold}"/>
+      <path d="M18 32 c4 -4 10 -4 14 0 c4 -4 10 -4 14 0 c-3 4 -9 5 -14 2 c-5 3 -11 2 -14 -2z" fill="#1b1e24" stroke="${PAL.steel}" stroke-width="1"/>
+      <circle cx="25" cy="32" r="1.7" fill="${PAL.goldL}"/><circle cx="39" cy="32" r="1.7" fill="${PAL.goldL}"/>
+    </g>`,
+    /* 未雨绸缪：保单盾牌 */
+    sp_insured: `<g>
+      <rect x="19" y="13" width="26" height="32" rx="3" fill="${PAL.cream}" stroke="#b9a983" stroke-width="1.4"/>
+      <rect x="26" y="10" width="12" height="6" rx="1.5" fill="${PAL.gold}" stroke="${PAL.goldD}" stroke-width="1.1"/>
+      <g stroke="#9fb0bd" stroke-width="1.5" stroke-linecap="round"><line x1="24" y1="22" x2="40" y2="22"/><line x1="24" y1="27" x2="36" y2="27"/></g>
+      <path d="M25 34 l5 5 10 -10" fill="none" stroke="${PAL.green}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>`,
+    /* 铁腕房东：扩音喇叭击穿光环 */
+    sp_pierce: `<g>
+      <circle cx="43" cy="29" r="10" fill="none" stroke="${PAL.sky}" stroke-width="2" stroke-dasharray="4 3"/>
+      <path d="M15 26 h9 l14 -8 v22 l-14 -8 h-9z" fill="${PAL.gold}" stroke="${PAL.goldD}" stroke-width="1.4" stroke-linejoin="round"/>
+      <rect x="18" y="32" width="4.5" height="9" rx="1.5" fill="${PAL.red}" stroke="${PAL.redD}" stroke-width="1"/>
+      <g stroke="#ff8b3d" stroke-width="2" stroke-linecap="round"><line x1="41" y1="23" x2="48" y2="19"/><line x1="42" y1="29" x2="50" y2="29"/><line x1="41" y1="35" x2="48" y2="39"/></g>
+    </g>`,
+    /* 稳如泰山：私房钱金猪存钱罐 */
+    sp_piggy: `<g>
+      <ellipse cx="32" cy="33" rx="15" ry="11" fill="#ff9eb5" stroke="#b84b68" stroke-width="1.4"/>
+      <ellipse cx="46" cy="34" rx="4.2" ry="3.4" fill="#ffb8c9" stroke="#b84b68" stroke-width="1.2"/>
+      <circle cx="45" cy="33.5" r=".9" fill="#6b2538"/><circle cx="47.4" cy="33.5" r=".9" fill="#6b2538"/>
+      <circle cx="38" cy="29" r="1.5" fill="#1c1208"/>
+      <path d="M23 23 l3 -6 4 5" fill="#ff9eb5" stroke="#b84b68" stroke-width="1.2" stroke-linejoin="round"/>
+      <rect x="27" y="25" width="9" height="2.2" rx="1" fill="#6b2538"/>
+      <circle cx="31.5" cy="18" r="4.5" fill="${PAL.gold}" stroke="${PAL.goldD}" stroke-width="1.2"/>
+      <rect x="23" y="42" width="4" height="5" rx="1" fill="#ff9eb5" stroke="#b84b68" stroke-width="1.1"/>
+      <rect x="36" y="42" width="4" height="5" rx="1" fill="#ff9eb5" stroke="#b84b68" stroke-width="1.1"/>
+    </g>`,
   };
 
   /* 徽章上的阶数：绶带上的金点（亮 = 已达阶，暗 = 该轨道剩余阶） */
@@ -549,12 +667,13 @@ const CAREER = (() => {
     const tr = TRACKS.find(x => x.id === t.track);
     return tr ? tr.tiers.length : 0;
   }
+  let svgSeq = 0;   // 每次渲染独立 gradient ID，避免 #start-screen.hidden 中同 ID 的 <defs> 令弹窗内徽章透明
   /* 生成称号 SVG 徽章。size：像素尺寸（默认 64）；opts.plain=true 时不含外层尺寸属性（交给 CSS） */
   function titleSVG(t, size, opts = {}) {
     if (!t) return '';
     const r = (t.rarity >= 1 && t.rarity <= 5) ? t.rarity : 1;
     const rs = RAR_STYLE[r];
-    const uid = 'tb' + r;
+    const uid = 'tb' + r + '_' + (++svgSeq);
     const art = t.track === 'special' ? (SPECIAL_ART[t.id] || '') : (MOTIF[t.track] || '');
     const isLeg = r === 5;
     const rays = isLeg ? `<g opacity=".55" fill="${PAL.goldL}">${[0, 45, 90, 135, 180, 225, 270, 315].map(a => `<path d="M32 2 l1.6 6 h-3.2z" transform="rotate(${a} 32 32)"/>`).join('')}</g>` : '';
@@ -583,7 +702,7 @@ const CAREER = (() => {
   return {
     RARITY, commit, evaluate: () => evaluate(load()), profile: load, reload: () => { cache = null; return load(); },
     equip, equipped, has, unlockedCount, progress, trackState, localSeat,
-    tracks: () => TRACKS, specials: () => SPECIALS, catalog: () => CATALOG, byId,
+    tracks: () => TRACKS, specials: () => SPECIALS, catalog: () => CATALOG, statRows: () => STAT_ROWS, byId,
     badgeHTML, equippedBadge, badgeForSeat, esc, fmtNum, titleSVG,
     __reset: reset,
   };

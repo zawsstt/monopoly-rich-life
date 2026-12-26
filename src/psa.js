@@ -51,6 +51,7 @@ const PSA = (() => {
   let lock = null;                 // 当前影院锁 { el, kind, mode, released, release(), ... }
   const custody = new Set();       // 管控中的座位（shouldSkip 依据）
   const matches = new Map();       // seat -> { gid, baseline, reformed }（改过自新基线）
+  const remoteTimers = new Set();  // 联机远端离线轮询定时器（abort 时统一清掉，防跨局泄漏）
   let prewarmed = null;            // { gid, pick, video }（距阈值一步时预热的片源，触发后直接复用）
   const trace = { triggered: 0, released: 0, releasedBy: null, violations: 0, mode: null, prewarmed: null };   // 诊断/冒烟观测
 
@@ -299,7 +300,7 @@ const PSA = (() => {
       } catch (e) { /* */ }
       const knownDur = knownDurIn > 0 ? +knownDurIn : 0;
       let dur = knownDur || UNKNOWN_VIDEO_SEC;
-      let lastTick = 0, retried = false, failed = false, playing = false, stallTicks = 0, stallReloaded = false;
+      let lastTick = 0, lastWall = Date.now(), retried = false, failed = false, playing = false, stallTicks = 0, stallReloaded = false;
       L.totalSec = knownDur;
       setProgress(0, knownDur);
       armWatchdog(dur);
@@ -319,16 +320,20 @@ const PSA = (() => {
         const d = (isFinite(v.duration) && v.duration > 1) ? Math.min(v.duration, 600) : 0;
         if (d) { dur = d; L.totalSec = d; setProgress(v.currentTime || 0, d); armWatchdog(d); }
       });
-      on('playing', () => { if (!playing) { playing = true; setHint(v.muted ? '🔇 静音中 · 点击画面可开启声音' : ''); } });
+      on('playing', () => {
+        lastWall = Date.now();
+        if (!playing) { playing = true; setHint(v.muted ? '🔇 静音中 · 点击画面可开启声音' : ''); }
+      });
       on('waiting', () => { if (playing) setHint('⏳ 缓冲中…'); });
+      const seekCeiling = () => lastTick + Math.max(1.5, Math.max(0, (Date.now() - lastWall) / 1000) + 1.2);
       on('timeupdate', () => {
         const t = v.currentTime || 0;
-        if (t > lastTick + 0.75 && !v.seeking) { try { v.currentTime = lastTick; } catch (e) { /* */ } return; }   // 快进回拨
-        if (t > lastTick) lastTick = t;
+        if (t > seekCeiling() && !v.seeking) { try { v.currentTime = lastTick; } catch (e) { /* */ } return; }   // 墙钟容差防误回拨，拦截真实快进
+        if (t > lastTick) { lastTick = t; lastWall = Date.now(); }
         setProgress(t, L.totalSec || dur);
         if (playing && hint && hint.textContent === '⏳ 缓冲中…') setHint(v.muted ? '🔇 静音中 · 点击画面可开启声音' : '');
       });
-      on('seeking', () => { if ((v.currentTime || 0) > lastTick + 0.75) { try { v.currentTime = lastTick; } catch (e) { /* */ } } });
+      on('seeking', () => { if ((v.currentTime || 0) > seekCeiling()) { try { v.currentTime = lastTick; } catch (e) { /* */ } } });
       on('ratechange', () => { if (v.playbackRate !== 1) { try { v.playbackRate = 1; } catch (e) { /* */ } } });
       on('pause', () => { if (!L.released && !failed && !v.ended) play().catch(() => { /* */ }); });   // 暂停无效
       on('ended', () => release('ended'));
@@ -471,33 +476,43 @@ const PSA = (() => {
       try { u.log(`🕊️ ${nameOf(p)} 屡次致人入狱，被强制净化心灵`, 'bad'); } catch (e) { /* */ }
     }
     if (!local) {
-      /* 联机远程座位：经 askSeat 下发管控指令，客人在自己终端本地锁屏看片。
-       * 铁律：绝不 await —— 房主回合链若等客人看完视频，全场引擎停摆数分钟（联机最大事故）。
-       * 管控期该座位回合由 shouldSkip 即时跳过（与本地语义一致，不再额外 skipNext）；
-       * 客人回执 / 座位离线 / 12min 兜底超时，任一先到即解除管控。 */
+      /* 联机远程座位：先押送到 32 拘留所（已在监狱服刑则不改位），再经 askSeat 下发管控指令令客人在自己终端本地锁屏。
+       * 铁律：绝不 await askSeat —— 房主回合链若等客人看完视频，全场引擎停摆数分钟。
+       * 管控期该座位回合由 shouldSkip 即时跳过；客人回执 / 座位离线 / 重开 / 12min 兜底超时，任一先到即解除。 */
       if (typeof NET !== 'undefined' && NET.active && NET.isRemoteSeat && NET.isRemoteSeat(p.idx)) {
+        if (!p.inJail) await escortToCustody(gid, p);
+        if (gid !== G.gameId || G.over || !p.alive) return false;
         p.custody = true;
         custody.add(seat);   // 房主端 shouldSkip / 在押免租判定即刻生效
-        try { if (u) { u.setTokenHidden(seat, true); u.updatePlayers(); } } catch (e) { /* */ }
+        try { if (u) { u.setTokenHidden(seat, true); if (typeof u.cancelRollFor === 'function') u.cancelRollFor(p); u.updatePlayers(); } } catch (e) { /* */ }
+        let offlinePoll = 0;
         const releaseRemote = () => {
+          if (offlinePoll) { clearInterval(offlinePoll); remoteTimers.delete(offlinePoll); offlinePoll = 0; }
+          if (gid !== G.gameId) return;
           if (!custody.has(seat)) return;
           custody.delete(seat);
-          p.custody = false;
-          try { if (u) { u.setTokenHidden(seat, false); u.updatePlayers(); } } catch (e) { /* */ }
-        };
-        /* 座位离线（断线宽限到期交 AI / 主动退出）即刻解除，避免对已离席座位空跳十几分钟 */
-        const offlinePoll = setInterval(() => {
+          const curP = (typeof G !== 'undefined' && G.players) ? G.players[seat] : null;
+          if (curP) curP.custody = false;
           try {
+            if (u) {
+              if (curP && curP.alive && !curP.inJail) u.setTokenHidden(seat, false);
+              u.updatePlayers();
+            }
+          } catch (e) { /* */ }
+        };
+        /* 座位离线（断线宽限到期交 AI / 主动退出）或对局切换即刻解除，避免定时器泄漏或空跳 */
+        offlinePoll = setInterval(() => {
+          try {
+            if (gid !== G.gameId) { clearInterval(offlinePoll); remoteTimers.delete(offlinePoll); offlinePoll = 0; return; }
             if (typeof NET === 'undefined' || !NET.active || (NET.isRemoteSeatOnline && !NET.isRemoteSeatOnline(seat))) {
-              clearInterval(offlinePoll);
               releaseRemote();
             }
           } catch (e) { /* */ }
         }, 2000);
+        remoteTimers.add(offlinePoll);
         NET.askSeat(p.idx, { kind: 'custody' }, 12 * 60 * 1000).then(() => {
-          clearInterval(offlinePoll);
           releaseRemote();
-        }).catch(() => { clearInterval(offlinePoll); releaseRemote(); });
+        }).catch(() => { releaseRemote(); });
         return true;
       }
       /* 纯 AI 座位：无本机终端可锁 → 公告 + 跳一回合 */
@@ -506,8 +521,8 @@ const PSA = (() => {
       return true;
     }
     honorMark('eggSeen');
-    await escortToCustody(gid, p);
-    if (gid !== G.gameId || G.over) return false;
+    if (!p.inJail) await escortToCustody(gid, p);
+    if (gid !== G.gameId || G.over || !p.alive) return false;
     p.custody = true;
     custody.add(seat);
     matches.set(seat, { gid, baseline: G.stats[seat].jailCaused | 0, reformed: null });
@@ -530,11 +545,12 @@ const PSA = (() => {
     if (u && u.arrestCutscene && !G.over) { try { await u.arrestCutscene(p, '🕵️ 净化心灵 · 教育豁免模式（仅演出）'); } catch (e) { /* */ } }
     if (gid !== G.gameId || G.over || !p.alive) return false;
     if (localHuman(p)) honorMark('eggSeen');   // 彩蛋已触发（豁免只是不锁屏，成就照得）
-    await escortToCustody(gid, p);
-    if (gid !== G.gameId) return false;
+    if (!p.inJail) await escortToCustody(gid, p);
+    if (gid !== G.gameId || !p.alive) return false;
     p.skipNext = (p.skipNext | 0) + 1;
     if (u) {
-      try { u.setTokenHidden(seat, false); u.updatePlayers(); } catch (e) { /* */ }
+      try { if (typeof u.cancelRollFor === 'function') u.cancelRollFor(p); } catch (e) { /* */ }
+      try { if (!p.inJail) u.setTokenHidden(seat, false); u.updatePlayers(); } catch (e) { /* */ }
       try { u.toast(`🕊️ ${nameOf(p)} 被押往拘留所接受教育（豁免模式：不锁屏，跳过一回合）`, '🕊️'); } catch (e) { /* */ }
     }
     return true;
@@ -582,7 +598,7 @@ const PSA = (() => {
     else { dropPrewarm(); L.attach({ kind: 'text', durSec: TEXT_SEC }); }
   }
 
-  /* 管控结束：custody 解除、人物重现、公告（回合衔接由 playTurn 自然完成） */
+  /* 管控结束：custody 解除、人物重现（仅存活且未服刑时）、公告（回合衔接由 playTurn 自然完成） */
   function purifyFinish(gid, seat) {
     custody.delete(seat);
     if (typeof G === 'undefined' || gid !== G.gameId) return;
@@ -591,23 +607,27 @@ const PSA = (() => {
     p.custody = false;
     const u = U();
     if (u) {
-      try { u.setTokenHidden(seat, false); } catch (e) { /* */ }
+      try { if (p.alive && !p.inJail) u.setTokenHidden(seat, false); } catch (e) { /* */ }
       try { u.updatePlayers(); } catch (e) { /* */ }
-      try { u.toast(`🕊️ ${nameOf(p)} 净化完成，重新入局`, '🕊️'); } catch (e) { /* */ }
-      try { u.log(`🕊️ ${nameOf(p)} 净化完成，重新入局`, 'info'); } catch (e) { /* */ }
+      if (!G.over && p.alive) {
+        try { u.toast(`🕊️ ${nameOf(p)} 净化完成，重新入局`, '🕊️'); } catch (e) { /* */ }
+        try { u.log(`🕊️ ${nameOf(p)} 净化完成，重新入局`, 'info'); } catch (e) { /* */ }
+      }
     }
   }
 
   function shouldSkip(seat) { return custody.has(seat); }
 
-  /* 回菜单 / 重开 / 回合异常兜底（ui.abortTransient 调用）：拆遮罩、清管控，不计逃避 */
+  /* 回菜单 / 重开 / 回合异常兜底（ui.abortTransient 调用）：拆遮罩、清管控与远端轮询，不计逃避 */
   function abort() {
+    remoteTimers.forEach(t => { try { clearInterval(t); } catch (e) { /* */ } });
+    remoteTimers.clear();
     custody.clear();
     matches.clear();
     dropPrewarm();
     try {
       if (typeof G !== 'undefined' && G.players) {
-        G.players.forEach(p => { if (p && p.custody) { p.custody = false; const u = U(); if (u) { try { u.setTokenHidden(p.idx, false); } catch (e) { /* */ } } } });
+        G.players.forEach(p => { if (p && p.custody) { p.custody = false; const u = U(); if (u && p.alive && !p.inJail) { try { u.setTokenHidden(p.idx, false); } catch (e) { /* */ } } } });
       }
     } catch (e) { /* */ }
     if (lock) { const L = lock; lock = null; try { L.release('abort'); } catch (e) { /* */ } }
@@ -652,12 +672,20 @@ const PSA = (() => {
   })();
 
   /* 联机客人侧：房主判管控后经 NET.askSeat({kind:'custody'}) 调起 —— 本地锁屏看片，
-   * 不依赖本地引擎状态（客人的 G 只是镜像），锁屏以任何原因结束（播完/看门狗/abort）都必须回执房主，
-   * 否则 promise 悬挂、房主端管控只能等超时 */
+   * 同步记录本机诚信档案 eggSeen 与改过自新基线（客人同样可解锁 sp_purify / sp_reformed），
+   * 锁屏以任何原因结束（播完/看门狗/abort）都必须回执房主，否则房主端管控只能等超时 */
   function remoteCustody() {
     return new Promise(async res => {
       try {
         while (isLocked()) { await sleepMs(250); }
+        honorMark('eggSeen');
+        try {
+          const seat = (typeof NET !== 'undefined' && NET && NET.mySeat >= 0) ? NET.mySeat : (typeof G !== 'undefined' ? G.localIdx : -1);
+          if (seat >= 0 && typeof G !== 'undefined') {
+            const curCaused = (G.stats && G.stats[seat]) ? (G.stats[seat].jailCaused | 0) : 0;
+            matches.set(seat, { gid: G.gameId, baseline: Math.max(THRESHOLD, curCaused), reformed: null });
+          }
+        } catch (e) { /* */ }
         let pick = null;
         try { const found = await probeVideos(); if (found.length) pick = pickMovie(found); } catch (e) { pick = null; }
         trace.triggered++;

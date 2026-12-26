@@ -242,24 +242,44 @@ const PROPS = {
 const PROP_MAX = 2;   // 每种道具最多持有数量（购买上限；窃贼赃物不受此限）
 
 /* ---------- 工具 ---------- */
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
 function fmt(n) { return (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString('en-US'); }
-function groupOf(tile) { return tile.group ? GROUPS[tile.group] : null; }
-function pname(p) { return (p && p.name) ? p.name : charOf(p).name; }
+function groupOf(tile) { return tile && tile.group ? GROUPS[tile.group] : null; }
+function pname(p) {
+  if (p && p.name) return escHtml(p.name);
+  const ch = (typeof charOf === 'function') ? charOf(p) : null;
+  return ch ? escHtml(ch.name) : '玩家';
+}
 function monopolized(idx, ownerIdx) {
+  if (ownerIdx == null || ownerIdx < 0 || !BOARD[idx]) return false;
   const g = BOARD[idx].group; if (!g) return false;
   for (let i = 0; i < BOARD.length; i++) {
-    if (i !== idx && BOARD[i].group === g && G.tiles[i].owner !== ownerIdx) return false;
+    if (BOARD[i].group === g && (!G.tiles[i] || G.tiles[i].owner !== ownerIdx)) return false;
+  }
+  return true;
+}
+function wouldMonopolize(idx, ownerIdx) {
+  if (ownerIdx == null || ownerIdx < 0 || !BOARD[idx]) return false;
+  const g = BOARD[idx].group; if (!g) return false;
+  for (let i = 0; i < BOARD.length; i++) {
+    if (i !== idx && BOARD[i].group === g && (!G.tiles[i] || G.tiles[i].owner !== ownerIdx)) return false;
   }
   return true;
 }
 function stationCount(ownerIdx) {
+  if (ownerIdx == null || ownerIdx < 0) return 0;
   let n = 0;
-  BOARD.forEach((t, i) => { if (t.type === 'station' && G.tiles[i].owner === ownerIdx) n++; });
+  BOARD.forEach((t, i) => { if (t.type === 'station' && G.tiles[i] && G.tiles[i].owner === ownerIdx) n++; });
   return n;
 }
 function utilityCount(ownerIdx) {
+  if (ownerIdx == null || ownerIdx < 0) return 0;
   let n = 0;
-  BOARD.forEach((t, i) => { if (t.type === 'utility' && G.tiles[i].owner === ownerIdx) n++; });
+  BOARD.forEach((t, i) => { if (t.type === 'utility' && G.tiles[i] && G.tiles[i].owner === ownerIdx) n++; });
   return n;
 }
 /* 地租：地产租金（垄断加倍仅作用于空地）；cardRoll：卡牌传送落公用事业时的固定计租点数（掷骰为空） */
@@ -276,7 +296,7 @@ function rentOf(idx, ownerIdx, level, cardRoll) {
 }
 function landValue(idx) {
   const st = G.tiles[idx], t = BOARD[idx];
-  if (st.owner == null) return 0;
+  if (!st || st.owner == null) return 0;
   if (t.type === 'prop') return t.price + (st.level || 0) * t.buildCost;
   return t.price;
 }
