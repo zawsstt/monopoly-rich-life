@@ -16,15 +16,30 @@ const main = (() => {
   } catch (e) { /* */ }
   let selectedChar = CHARACTERS[0].id;
   let aiCount = 3;
+  let prevAiCount = 3;
   let humanCount = 1;      // 同屏本地玩家数（1 = 单人 vs AI；2–4 = 同一台电脑轮流操作）
   let lastConfig = null;
 
   function buildCharCards() {
     const wrap = $('#char-grid');
     wrap.innerHTML = '';
+    wrap.setAttribute('role', 'radiogroup');
+    wrap.setAttribute('aria-label', '选择角色');
+    const selectChar = id => {
+      SFX.click();
+      selectedChar = id;
+      $$('.char-card').forEach(x => {
+        const on = x.dataset.id === selectedChar;
+        x.classList.toggle('sel', on);
+        x.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+    };
     CHARACTERS.forEach((c, i) => {
       const el = document.createElement('div');
       el.className = 'char-card';
+      el.tabIndex = 0;
+      el.setAttribute('role', 'radio');
+      el.setAttribute('aria-checked', i === 0 ? 'true' : 'false');
       el.style.setProperty('--pc', c.color);
       el.dataset.id = c.id;
       el.dataset.desc = c.desc;
@@ -38,10 +53,12 @@ const main = (() => {
           <div class="cc-desc">${c.desc}</div>
         </div>
         <span class="cc-seal" aria-hidden="true">选</span>`;
-      el.addEventListener('click', () => {
-        SFX.click();
-        selectedChar = c.id;
-        $$('.char-card').forEach(x => x.classList.toggle('sel', x.dataset.id === selectedChar));
+      el.addEventListener('click', () => selectChar(c.id));
+      el.addEventListener('keydown', e => {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          selectChar(c.id);
+        }
       });
       wrap.appendChild(el);
     });
@@ -51,7 +68,9 @@ const main = (() => {
 
   function bindStart() {
     $$('#opt-ai button').forEach(b => b.addEventListener('click', () => {
+      if (b.disabled) return;
       aiCount = +b.dataset.n;
+      if (aiCount > 0) prevAiCount = aiCount;
       $$('#opt-ai button').forEach(x => x.classList.toggle('on', x === b));
       SFX.click();
     }));
@@ -87,16 +106,20 @@ const main = (() => {
     $$('#opt-humans button').forEach(b => b.addEventListener('click', () => {
       humanCount = +b.dataset.n;
       $$('#opt-humans button').forEach(x => x.classList.toggle('on', x === b));
-      /* 真人 + AI 上限 4 席：真人多了就自动压缩 AI 数 */
+      /* 真人 + AI 上限 4 席：真人多了自动压缩 AI 数；从 4 人切回单人/2/3 人时恢复合法 AI 数并高亮对应按钮 */
       $$('#opt-ai button').forEach(x => {
-        const n = +x.dataset.n, ok = humanCount + n <= 4 || n === 0;
+        const n = +x.dataset.n;
+        const ok = humanCount + n <= 4;
         x.disabled = !ok;
         x.classList.toggle('off', !ok);
       });
-      if (humanCount + aiCount > 4) {
-        aiCount = Math.max(0, 4 - humanCount);
-        $$('#opt-ai button').forEach(x => x.classList.toggle('on', +x.dataset.n === aiCount));
+      if (humanCount >= 4) {
+        aiCount = 0;
+      } else {
+        const desired = aiCount > 0 ? aiCount : Math.max(1, prevAiCount || 1);
+        aiCount = Math.max(1, Math.min(desired, 4 - humanCount));
       }
+      $$('#opt-ai button').forEach(x => x.classList.toggle('on', !x.disabled && +x.dataset.n === aiCount));
       SFX.click();
     }));
     /* 棋盘风格：经典古风 / 现代写实（?theme=modern 等价；选择持久化 df_theme） */
@@ -129,18 +152,25 @@ const main = (() => {
     return { chars, humanChar: selectedChar, seats };
   }
 
+  function readLocalNickname() {
+    const nameEl = document.getElementById('opt-name');
+    if (nameEl) {
+      const v = cleanName(nameEl.value, '');
+      if (v) {
+        try { localStorage.setItem('df_nickname', v); } catch (e) { /* */ }
+        return v;
+      }
+    }
+    try { return cleanName(localStorage.getItem('df_nickname'), ''); } catch (e) { return ''; }
+  }
+
   async function startMatch(cfg) {
     if (window.showBoardBoot) window.showBoardBoot();
     await Promise.race([
       new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
       new Promise(r => setTimeout(r, 120)),   /* 后台标签 rAF 不触发时兜底 */
     ]);   /* 让转圈先画出来 */
-    const nameEl = document.getElementById('opt-name');
-    if (nameEl) {
-      const v = cleanName(nameEl.value, '');
-      if (v) { cfg.nickname = v; try { localStorage.setItem('df_nickname', v); } catch (e) {} }
-      else { try { cfg.nickname = cleanName(localStorage.getItem('df_nickname'), ''); } catch (e) { cfg.nickname = ''; } }
-    }
+    cfg.nickname = readLocalNickname();
 
     lastConfig = cfg;
     window.__boardTheme = boardTheme;   /* 棋盘风格：modern 时地产消费 Props3DModern */
@@ -151,7 +181,9 @@ const main = (() => {
     const { chars, humanChar, seats } = pickChars(cfg);
     $('#start-screen').classList.add('hidden');
     $('#game-screen').classList.remove('hidden');
-    ui.applySpeed(ui.loadSpeed(), { persist: false });   /* 沿用玩家上次选的速度，不再每局重置回 1× */
+    /* 尊重 ?auto=1&speed= 指定的测试倍速，不让 ui.loadSpeed() 覆盖 */
+    const targetSpeed = (cfg && cfg.speed != null) ? cfg.speed : ui.loadSpeed();
+    ui.applySpeed(targetSpeed, { persist: false });
     newGame(chars, humanChar, { startMoney: cfg.startMoney, maxRounds: cfg.maxRounds, nickname: cfg.nickname || '', allMax: cfg.allMax, seats });
     BGM.setMode('game');
     if (window.hideBoardBoot) window.hideBoardBoot();
@@ -163,6 +195,7 @@ const main = (() => {
     // 同配置再来一局
     G.gameId++;            // 作废所有进行中的异步流程
     G.over = true;
+    G.matchAborted = true;
     ui.abortTransient();   // 清理残留过场/等待
     $('#modal-root').innerHTML = '';
     $('#toasts').innerHTML = '';
@@ -189,9 +222,15 @@ const main = (() => {
         NET.broadcast({ t: 'over', order: ranking.map(p => p.idx), worth: ranking.map(p => netWorth(p)), hostLeft: true });
       } catch (e) { /* 广播失败不影响回菜单 */ }
     }
+    cancelReconnect();
+    stopGuestWatchdog();
+    guestStarting = false;
+    lastGuestStartId = '';
+    resetNetButtons();
     G.gameId++;
     G.over = true;
     G.started = false;
+    G.matchAborted = true;
     ui.abortTransient();          // 解除掷骰等待 / 点选 / 残留过场
     $('#modal-root').innerHTML = '';
     $('#toasts').innerHTML = '';
@@ -240,7 +279,10 @@ const main = (() => {
       allMax: q.get('allmax') === '1',
       spectate: q.get('watch') === '1',
     };
-    if (q.get('speed')) G.speed = Math.max(1, Math.min(2.4, +q.get('speed') || 1));
+    if (q.get('speed')) {
+      cfg.speed = Math.max(1, Math.min(2.4, +q.get('speed') || 1));
+      G.speed = cfg.speed;
+    }
     selectedChar = q.get('char') || CHARACTERS[0].id;
     setTimeout(() => {
       window.__auto = 'starting';
@@ -253,24 +295,66 @@ const main = (() => {
   }
 
 
-  /* ================= 联机对战（PeerJS P2P · 房主权威） ================= */
+  /* ================= 联机对战（Supabase Realtime 信令 + WebRTC P2P · 房主权威） ================= */
   const netState = { guests: [], hostRegistered: false, guestRegistered: false };
+  const netBusy = { create: false, join: false, launch: false };
+  let guestWatchdog = 0;
+  let reconnecting = false;
+  let reconnectTimer = 0;
+  let reconnectGen = 0;
+
+  function resetNetButtons() {
+    netBusy.create = false;
+    netBusy.join = false;
+    netBusy.launch = false;
+    ['#net-create', '#net-launch', '#net-join-btn'].forEach(sel => {
+      const b = $(sel);
+      if (b) b.disabled = false;
+    });
+  }
+  function cancelReconnect() {
+    reconnectGen++;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; }
+    reconnecting = false;
+  }
+  function stopGuestWatchdog() {
+    if (guestWatchdog) { clearInterval(guestWatchdog); guestWatchdog = 0; }
+  }
+  function startGuestWatchdog() {
+    stopGuestWatchdog();
+    guestWatchdog = setInterval(() => {
+      if (!NET.active || NET.isHost) return;
+      if (!G.started || G.over || reconnecting) return;
+      const idle = Date.now() - (window.__mpLastMsg || Date.now());
+      if (idle > 22000) {
+        guestReconnectLoop();
+      } else if (idle > 12000) {
+        showReconnect('网络不稳定，正在检测连接…');
+      }
+    }, 3000);
+  }
 
   function closeLobby() {
     $('#net-lobby').classList.add('hidden');
+    cancelReconnect();
+    stopGuestWatchdog();
+    guestStarting = false;
+    lastGuestStartId = '';
+    resetNetButtons();
     if (NET.active) { NET.destroy(); }
   }
   function renderGuests() {
     const box = $('#net-guests');
+    if (!box) return;
     if (!netState.guests.length) { box.innerHTML = '<div class="net-hint">等待玩家加入…</div>'; return; }
     box.innerHTML = netState.guests.map(g => {
-      const c = CHARACTERS.find(x => x.id === g.charId);
-      return `<div class="net-guest"><span>${c.emoji}</span><b>${g.name}</b><span class="dim">已加入（${g.seat + 1} 号位）</span></div>`;
+      const c = CHARACTERS.find(x => x.id === g.charId) || CHARACTERS[0];
+      return `<div class="net-guest"><span>${c.emoji}</span><b>${escapeHTML(g.name)}</b><span class="dim">已加入（${g.seat + 1} 号位）</span></div>`;
     }).join('');
   }
   function mySide(m) {
     if (NET.isHost) return m.seat === 0;
-    return m.from === (window.__myName || '') && m.seat === NET.mySeat;
+    return m.seat === NET.mySeat;
   }
   function appendChat(m, opts = {}) {
     const feed = $('#chat-feed');
@@ -285,9 +369,11 @@ const main = (() => {
     }
     const safeText = escapeHTML(m.text), safeFrom = escapeHTML(m.from);
     d.innerHTML = `<span class="cb">${sticker ? `<span class="sticker">${safeText}</span>` : safeText}</span><b>${safeFrom}</b>`;
+    /* 仅在接近底部（或本机发言）时自动滚底，避免回翻历史聊天时被新消息强行拉回 */
+    const nearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) <= 36;
     feed.appendChild(d);
     while (feed.children.length > 60) feed.firstChild.remove();
-    feed.scrollTop = feed.scrollHeight;
+    if (nearBottom || own) feed.scrollTop = feed.scrollHeight;
     if (sticker) stickerPop(safeText, safeFrom);
   }
   function stickerPop(text, from) {
@@ -308,6 +394,28 @@ const main = (() => {
   function cleanName(s, fallback) {
     const v = String(s == null ? '' : s).replace(/[<>&"'\u0000-\u001f]/g, '').trim().slice(0, 10);
     return v || fallback;
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* 回退到 execCommand */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
   }
 
   function registerHostHandlers() {
@@ -342,14 +450,16 @@ const main = (() => {
       for (let s = 1; s <= 3; s++) { if (!takenSeats.has(s)) { seat = s; break; } }
       if (seat < 0) { conn.send(JSON.stringify({ t: 'welcome', seat: -1 })); return { seat: -1 }; }
       const taken = new Set([selectedChar, ...netState.guests.map(g => g.charId)]);
-      let cid = (m.charId && !taken.has(m.charId)) ? m.charId : CHARACTERS.find(c => !taken.has(c.id)).id;
+      const validReqChar = m.charId && CHARACTERS.some(c => c.id === m.charId) && !taken.has(m.charId);
+      const fallbackChar = CHARACTERS.find(c => !taken.has(c.id)) || CHARACTERS[0];
+      const cid = validReqChar ? m.charId : fallbackChar.id;
       /* 昵称在此消毒一次：之后经 snapshot/pname 进入所有端的 log/toast/面板 innerHTML */
-      netState.guests.push({ seat, name: cleanName(m.name, '玩家' + (seat + 1)), charId: cid });
+      const cleanNick = cleanName(m.name, '玩家' + (seat + 1));
+      netState.guests.push({ seat, name: cleanNick, charId: cid });
       renderGuests();
-      return { seat, charId: cid };
+      return { seat, charId: cid, name: cleanNick };
     });
     NET.on('leave', seat => {
-      const g = netState.guests.find(x => x.seat === seat);
       netState.guests = netState.guests.filter(x => x.seat !== seat);
       renderGuests();
       if (G.started && !G.over && G.players[seat] && G.players[seat].alive) {
@@ -363,18 +473,22 @@ const main = (() => {
     });
     NET.on('chat', appendChat);
     NET.on('roll', m => {
-      if (G.started && !G.over && G.players[G.cur] && G.players[G.cur].idx === m.seat) {
+      if (!G.started || G.over || G.propBusy) return;
+      if (G.players[G.cur] && G.players[G.cur].idx === m.seat) {
         if (ui.fireRemoteRoll) ui.fireRemoteRoll(m.seat); else ui.tryFireRoll();
       }
     });
     NET.on('prop', m => {
       const seat = m.seat;
-      if (!G.started || G.over || !G.players[G.cur] || G.players[G.cur].idx !== seat) return;
+      if (!G.started || G.over || G.propBusy || !G.players[G.cur] || G.players[G.cur].idx !== seat) return;
       const p = G.players[seat];
       if (!p || p.ai || !p.alive) return;
-      /* 只在掷骰前阶段受理（房主端掷骰按钮亮着 = 该人类座位的 preroll），杜绝客人掷骰后补用护身符/均富卡 */
+      /* 只在掷骰前阶段受理（优先校验权威 rollPending），杜绝客人掷骰后补用护身符/均富卡 */
       const rb = document.getElementById('btn-roll');
-      if (!rb || !rb.classList.contains('show')) { NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['只能在掷骰前使用道具', '🚫'] }); return; }
+      const canPreRoll = (typeof ui.rollPending === 'function')
+        ? ui.rollPending()
+        : !!(rb && rb.classList.contains('show'));
+      if (!canPreRoll) { NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['只能在掷骰前使用道具', '🚫'] }); return; }
       const gid = G.gameId;
       /* 道具体系 2.0 白名单（漏改 = 客人静默失败）：
        *   无目标状态类：shield/equal/insurance/bailiff/piggy
@@ -383,29 +497,60 @@ const main = (() => {
       const STATE_KEYS = ['shield', 'equal', 'insurance', 'bailiff', 'piggy'];
       const TILE_KEYS = ['block', 'demo', 'sweeper', 'rush'];
       const PLAYER_KEYS = ['thief', 'frame'];
-      if (PROPS[m.key] && (p.props[m.key] || 0) <= 0) { NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['你没有这个道具', '🚫'] }); return; }
+      if (!PROPS[m.key] || (p.props[m.key] || 0) <= 0) {
+        NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['你没有这个道具', '🚫'] });
+        return;
+      }
       if (m.key === 'dice') {
+        if (p.forcedDice != null) {
+          NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['遥控骰子已设定', '🚫'] });
+          return;
+        }
+        G.propBusy = true;
+        if (ui.syncActionLocks) ui.syncActionLocks();
         NET.askSeat(seat, { kind: 'number' }).then(v => {
-          if (v != null && G.gameId === gid) useProp(gid, p, 'dice', v);
+          if (G.gameId === gid) {
+            G.propBusy = false;
+            if (ui.syncActionLocks) ui.syncActionLocks();
+          }
+          if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 6
+              && G.gameId === gid && G.started && !G.over && !G.propBusy
+              && G.players[G.cur] === p && p.alive && !p.ai
+              && (typeof ui.rollPending !== 'function' || ui.rollPending())
+              && (p.props.dice || 0) > 0) {
+            return useProp(gid, p, 'dice', v);
+          }
+        }).catch(() => {
+          if (G.gameId === gid) {
+            G.propBusy = false;
+            if (ui.syncActionLocks) ui.syncActionLocks();
+          }
         });
       } else if (STATE_KEYS.includes(m.key)) {
         useProp(gid, p, m.key);
       } else if (TILE_KEYS.includes(m.key)) {
         /* 客人已在本地棋盘点选目标格并上报格号；房主用同一套规则复核后执行（不信任客人端） */
         const f = ui.propTargetFilter ? ui.propTargetFilter(m.key, p) : null;
-        const arg = m.arg | 0;
-        if (f && arg >= 0 && arg < BOARD.length && f(arg)) useProp(gid, p, m.key, arg);
-        else NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['目标格已失效，请重新选择', '🚫'] });
+        const arg = m.arg;
+        if (f && typeof arg === 'number' && Number.isInteger(arg) && arg >= 0 && arg < BOARD.length && f(arg)) {
+          useProp(gid, p, m.key, arg);
+        } else {
+          NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['目标格已失效，请重新选择', '🚫'] });
+        }
       } else if (PLAYER_KEYS.includes(m.key)) {
         /* 客人上报目标座位号；房主复核（存活/非本人/窃贼卡须有可偷库存/诬陷卡目标未在押） */
-        const arg = m.arg | 0;
-        if (ui.propPlayerFilter && arg >= 0 && arg < G.players.length && ui.propPlayerFilter(m.key, p, arg)) useProp(gid, p, m.key, arg);
-        else NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['目标玩家已失效，请重新选择', '🚫'] });
+        const arg = m.arg;
+        if (ui.propPlayerFilter && typeof arg === 'number' && Number.isInteger(arg) && arg >= 0 && arg < G.players.length && ui.propPlayerFilter(m.key, p, arg)) {
+          useProp(gid, p, m.key, arg);
+        } else {
+          NET.toSeat(seat, { t: 'ui', fn: 'toast', args: ['目标玩家已失效，请重新选择', '🚫'] });
+        }
       } else {
         ui.toast('未知道具指令', '🚫');
       }
     });
   }
+
   function showReconnect(text, { final = false } = {}) {
     let ov = document.getElementById('reconnect');
     if (!ov) {
@@ -413,9 +558,12 @@ const main = (() => {
       ov.id = 'reconnect';
       document.body.appendChild(ov);
     }
-    /* 遮罩始终给出「返回主菜单」出口：此前重连彻底失败后只能刷新页面 */
-    ov.innerHTML = `<div class="rc-box">${final ? '' : '<div class="rc-spin"></div>'}<div class="rc-t">${final ? '🔌 连接已断开' : '⚠️ 连接中断'}</div><div class="rc-s">${text}</div>` +
+    ov.dataset.final = final ? '1' : '0';
+    /* 遮罩始终给出「返回主菜单」出口；文案经 textContent 写入杜绝 XSS */
+    ov.innerHTML = `<div class="rc-box">${final ? '' : '<div class="rc-spin"></div>'}<div class="rc-t">${final ? '🔌 连接已断开' : '⚠️ 连接中断'}</div><div class="rc-s"></div>` +
       `<div style="margin-top:16px"><button class="btn btn-ghost btn-mini" id="rc-menu">🏠 返回主菜单</button></div></div>`;
+    const sub = ov.querySelector('.rc-s');
+    if (sub) sub.textContent = String(text == null ? '' : text);
     ov.classList.add('show');
     const b = ov.querySelector('#rc-menu');
     if (b) b.onclick = () => { hideReconnect(); main.backToMenu(); };
@@ -424,22 +572,43 @@ const main = (() => {
     const ov = document.getElementById('reconnect');
     if (ov) ov.remove();
   }
-  let reconnecting = false;
+  function hideTransientReconnect() {
+    if (reconnecting) return;
+    const ov = document.getElementById('reconnect');
+    if (ov && ov.dataset.final !== '1') ov.remove();
+  }
+
   function guestReconnectLoop() {
     if (reconnecting) return;
     const raw = sessionStorage.getItem('df_mp');
     if (!raw) { showReconnect('会话丢失，请返回主菜单重新加入', { final: true }); return; }
-    const ses = JSON.parse(raw);
+    let ses = null;
+    try { ses = JSON.parse(raw); } catch (e) { ses = null; }
+    if (!ses || typeof ses !== 'object' || !ses.code) {
+      try { sessionStorage.removeItem('df_mp'); } catch (e) { /* */ }
+      showReconnect('会话数据异常，请返回主菜单重新加入', { final: true });
+      return;
+    }
+    ses.code = cleanName(ses.code, '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    ses.name = cleanName(ses.name, '客人');
+    if (ses.code.length < 4) {
+      showReconnect('房间码无效，请返回主菜单重新加入', { final: true });
+      return;
+    }
     /* 刷新/被回收后 window.__mpToken 已丢：从会话存档回填，hello 才能带上重连凭证 */
     if (ses.token && !window.__mpToken) window.__mpToken = ses.token;
     reconnecting = true;
+    const rgen = ++reconnectGen;
     let attempts = 0;
     const tryOnce = () => {
+      if (rgen !== reconnectGen) return;
       attempts++;
       showReconnect(`正在重连 ${ses.code}（第 ${attempts} 次尝试）…`);
       registerGuestHandlers();
       NET.join(ses.code, ses.name, null, welcome => {
+        if (rgen !== reconnectGen) return;
         reconnecting = false;
+        window.__mpLastMsg = Date.now();
         if (welcome.seat >= 0) {
           try { sessionStorage.setItem('df_mp', JSON.stringify({ code: ses.code, name: ses.name, seat: welcome.seat, token: welcome.token || ses.token })); } catch (e) { /* */ }
           hideReconnect();
@@ -453,26 +622,40 @@ const main = (() => {
           showReconnect('房间已满或状态异常，请返回主菜单', { final: true });
         }
       }, () => {
-        if (attempts < 8) setTimeout(tryOnce, 2500);
-        else { reconnecting = false; showReconnect('多次重连失败：请检查网络后重试，或返回主菜单', { final: true }); }
-      }, null, st => showReconnect(`正在重连 ${ses.code}（第 ${attempts} 次尝试）…`));
+        if (rgen !== reconnectGen) return;
+        if (attempts < 8) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = 0;
+            tryOnce();
+          }, 2500);
+        } else {
+          reconnecting = false;
+          showReconnect('多次重连失败：请检查网络后重试，或返回主菜单', { final: true });
+        }
+      }, null, () => {
+        if (rgen === reconnectGen) showReconnect(`正在重连 ${ses.code}（第 ${attempts} 次尝试）…`);
+      });
     };
     tryOnce();
   }
+
   function registerGuestHandlers() {
     if (netState.guestRegistered) return;
     netState.guestRegistered = true;
+    const onHostAlive = () => {
+      window.__mpLastMsg = Date.now();
+      if (!reconnecting) hideTransientReconnect();
+    };
     NET.on('start', m => guestStart(m));
     NET.on('chat', m => appendChat(m));
-    NET.on('hb', () => { window.__mpLastMsg = Date.now(); });
-    setInterval(() => {
-      if (!NET.active || NET.isHost) return;
-      if (Date.now() - (window.__mpLastMsg || 0) > 15000 && G.started && !G.over && !reconnecting) {
-        window.__mpLastMsg = Date.now();
-        showReconnect('网络不稳定，正在尝试恢复连接…');
-      }
-    }, 3000);
-    /* 与房主断开：走重连循环（原版此处被第二个同名注册覆盖成「直接回菜单」，重连逻辑从未运行） */
+    NET.on('hb', onHostAlive);
+    NET.on('sync', onHostAlive);
+    NET.on('destroy', () => {
+      stopGuestWatchdog();
+      guestStarting = false;
+      lastGuestStartId = '';
+    });
+    /* 与房主断开：走重连循环 */
     NET.on('kicked', () => {
       if (!G.started || G.over) {
         /* 房主离场前已广播终局名次 → 结算画面正在展示：不要把人立刻甩回主菜单，让他看完名次自己点「返回主菜单」 */
@@ -486,7 +669,7 @@ const main = (() => {
       ui.toast('与房主的连接已断开，尝试重连…', '🔌');
       guestReconnectLoop();
     });
-    /* 房主广播的终局名次：客人也能看到结算画面（原版客人永远看不到，对局在他们那里无声消失） */
+    /* 房主广播的终局名次：客人也能看到结算画面 */
     NET.on('over', m => {
       if (!m || !Array.isArray(m.order)) return;
       const ranking = m.order.map(i => G.players[i]).filter(Boolean);
@@ -499,108 +682,200 @@ const main = (() => {
       G.demoMode = false;
       G.matchAborted = !!m.hostLeft;
       ui.abortTransient();   /* 房主离场时客人可能正停在某个等待弹窗 / 过场上 */
-      const myWin = ranking[0].idx === NET.mySeat;
+      const myIdx = (NET.mySeat >= 0) ? NET.mySeat : (typeof G.localIdx === 'number' ? G.localIdx : -1);
+      const myWin = ranking[0].idx === myIdx;
       if (myWin) SFX.win(); else SFX.lose();
       if (m.hostLeft) ui.toast('🏠 房主已返回主菜单，本局到此结束', '🏠');
       ui.showGameOver(ranking, myWin);   /* 经 hookGameOver 包裹：再来一局/回菜单 → 客人统一回到大厅 */
     });
   }
+
   let guestInputWired = false;
+  let guestStarting = false;
+  let lastGuestStartId = '';
   async function guestStart(m) {
-    /* 房主主题与本机预载主题不一致时，先按清单动态补载该主题的模型（幂等） */
-    const th = (m.cfg && m.cfg.theme) || 'classic';
-    if (window.__loadBoardTheme && ((th === 'modern' && !window.__modernReady) || (th === 'classic' && !window.__classicReady))) {
-      try { await window.__loadBoardTheme(th); } catch (e) { /* 补载失败：3D 走既有回退 */ }
+    if (!m || !m.snap) return;
+    const sid = m.startId ? String(m.startId) : '';
+    /* 防重放/并发重叠：忽略重复 startId 或正在执行中的非重连 start（重连始终放行） */
+    if (!m.rejoin) {
+      if (sid && sid === lastGuestStartId) return;
+      if (guestStarting) return;
     }
-    try {
-      const ses = JSON.parse(sessionStorage.getItem('df_mp') || 'null');
-      if (ses && ses.name) window.__myName = ses.name;
-    } catch (e) { /* */ }
-    const snap = m.snap;
-    G.gameId++;                          /* 作废客人本地可能残留的异步 UI 流程 */
-    G.maxRounds = m.cfg.maxRounds;
-    G.players = snap.players.map(sp => Object.assign({ idx: sp.idx }, sp));
-    G.tiles = snap.tiles.map(t => ({ owner: t.owner, level: t.level }));
-    G.cur = snap.cur; G.round = snap.round; G.pot = snap.pot;
-    G.luckyTile = snap.luckyTile; G.blocks = snap.blocks || {}; G.season = snap.season;
-    G.started = true; G.over = false;
-    ui.abortTransient();
-    ui.applySpeed(ui.loadSpeed(), { persist: false });
-    window.__netGuest = true;
-    window.__hostLeft = false;
-    hideReconnect();
-    $('#net-lobby').classList.add('hidden');
-    $('#start-screen').classList.add('hidden');
-    $('#game-screen').classList.remove('hidden');
-    chatVisible(true);
-    window.__boardTheme = (m.cfg && m.cfg.theme === 'modern') ? 'modern' : 'classic';   /* 客人场景跟房主主题 */
-    ui.initGameScene();
+    if (sid) lastGuestStartId = sid;
+    guestStarting = true;
+    cancelReconnect();
+    /* 在异步加载主题与初始化 3D 场景之前先亮起遮罩，避免卡顿裸露 */
     if (window.showBoardBoot) window.showBoardBoot();
-    SFX.unlock(); BGM.setMode('game');
-    if (window.hideBoardBoot) setTimeout(() => window.hideBoardBoot(), 400);
-    ui.toast(m.rejoin ? '✅ 已重连，对局恢复' : '🌐 联机对局开始！轮到谁由房主同步', '🌐');
-    /* 客人的掷骰与道具全部转为操作发往房主（监听只挂一次：重连/再来一局会重复进入本函数） */
-    if (!guestInputWired) {
-      guestInputWired = true;
-      $('#btn-roll').addEventListener('click', () => { if (window.__netGuest) NET.toHost({ t: 'roll' }); });
-      document.addEventListener('keydown', (e) => {
-        if (!window.__netGuest) return;
-        if (e.code === 'Space' && !e.repeat) {
-          e.preventDefault(); e.stopImmediatePropagation();
-          NET.toHost({ t: 'roll' });
+    await Promise.race([
+      new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+      new Promise(r => setTimeout(r, 120)),
+    ]);
+    try {
+      /* 房主主题与本机预载主题不一致时，先按清单动态补载该主题的模型（幂等） */
+      const th = (m.cfg && m.cfg.theme) || 'classic';
+      if (window.__loadBoardTheme && ((th === 'modern' && !window.__modernReady) || (th === 'classic' && !window.__classicReady))) {
+        try { await window.__loadBoardTheme(th); } catch (e) { /* 补载失败：3D 走既有回退 */ }
+      }
+      if (typeof m.mySeat === 'number' && m.mySeat >= 0 && NET.setMySeat) {
+        NET.setMySeat(m.mySeat);
+      }
+      try {
+        const ses = JSON.parse(sessionStorage.getItem('df_mp') || 'null');
+        if (ses) {
+          if (ses.name) window.__myName = ses.name;
+          if (NET.mySeat >= 0 && ses.seat !== NET.mySeat) {
+            ses.seat = NET.mySeat;
+            sessionStorage.setItem('df_mp', JSON.stringify(ses));
+          }
         }
-      }, true);
+      } catch (e) { /* */ }
+
+      const snap = m.snap;
+      G.gameId++;                          /* 作废客人本地可能残留的异步 UI 流程 */
+      G.maxRounds = m.cfg.maxRounds;
+      G.players = snap.players.map(sp => ({
+        idx: sp.idx, charId: sp.charId, name: null, ai: !!sp.ai,
+        money: 0, pos: 0, alive: true, inJail: false, jailTurns: 0,
+        skipNext: 0, detained: false, custody: false, honorTag: null,
+        shield: false, insurance: false, bailiff: false, piggy: false,
+        forcedDice: null, bailCards: 0, props: {},
+      }));
+      G.tiles = snap.tiles.map(t => ({ owner: t.owner, level: t.level }));
+      if (NET.applySnapshot) NET.applySnapshot(snap);
+      G.localIdx = NET.mySeat;
+      G.demoMode = false;
+      G.matchAborted = false;
+      G.started = true; G.over = false;
+      window.__mpLastMsg = Date.now();
+      ui.abortTransient();
+      ui.applySpeed(ui.loadSpeed(), { persist: false });
+      window.__netGuest = true;
+      window.__hostLeft = false;
+      hideReconnect();
+      $('#net-lobby').classList.add('hidden');
+      $('#start-screen').classList.add('hidden');
+      $('#game-screen').classList.remove('hidden');
+      chatVisible(true);
+      window.__boardTheme = (m.cfg && m.cfg.theme === 'modern') ? 'modern' : 'classic';   /* 客人场景跟房主主题 */
+      ui.initGameScene();
+      /* 还原已破产/在押/净化态棋子与当前回合阶段（解决重连后 #btn-roll 丢失或幽灵死棋） */
+      G.players.forEach(p => {
+        if (!p.alive) {
+          if (NET.markTokenRemoved) NET.markTokenRemoved(p.idx);
+          ui.removeToken(p);
+        } else if (p.inJail || p.custody) {
+          ui.setTokenHidden(p.idx, true);
+        }
+      });
+      if (G.cur >= 0 && G.players[G.cur]) {
+        ui.setActive(G.cur);
+        const ph = snap.phase || (snap.rollPending ? 'preroll' : '');
+        if (ph) ui.setPhase(ph, G.players[G.cur]);
+      }
+      SFX.unlock(); BGM.setMode('game');
+      startGuestWatchdog();
+      ui.toast(m.rejoin ? '✅ 已重连，对局恢复' : '🌐 联机对局开始！轮到谁由房主同步', '🌐');
+      /* 客人的按钮掷骰转发房主（空格键由 uix.js 统一带完整弹窗/输入框/PSA/propBusy 守卫处理） */
+      if (!guestInputWired) {
+        guestInputWired = true;
+        $('#btn-roll').addEventListener('click', () => {
+          const rb = $('#btn-roll');
+          if (window.__netGuest && rb && rb.classList.contains('show') && !rb.disabled && !G.propBusy) {
+            NET.toHost({ t: 'roll' });
+          }
+        });
+      }
+      wireChatInput();
+      /* 告知房主本端场景已就绪：房主据此补发最新 sync 并重放断线期间挂起的 ask 弹窗 */
+      NET.toHost({ t: 'ready' });
+    } finally {
+      guestStarting = false;
+      if (window.hideBoardBoot) window.hideBoardBoot();
     }
-    wireChatInput();
   }
+
   async function launchNetMatch() {
-    const guests = netState.guests.slice(0, 3);
+    if (netBusy.launch) return;
+    const guests = netState.guests.slice(0, 3).sort((a, b) => a.seat - b.seat);
     if (!guests.length) {
       $('.net-hint', $('#net-host-box')).textContent = '还没有玩家加入，请先分享房间码';
       return;
     }
-    /* 玩家中途切换棋盘风格后开局：该主题模型可能没预载，动态补齐再开 */
-    if (window.__loadBoardTheme && ((boardTheme === 'modern' && !window.__modernReady) || (boardTheme === 'classic' && !window.__classicReady))) {
-      try { await window.__loadBoardTheme(boardTheme); } catch (e) { /* 补载失败：3D 走既有回退 */ }
+    netBusy.launch = true;
+    const launchBtn = $('#net-launch');
+    if (launchBtn) launchBtn.disabled = true;
+    if (window.showBoardBoot) window.showBoardBoot();
+    await Promise.race([
+      new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+      new Promise(r => setTimeout(r, 120)),
+    ]);
+    try {
+      /* 玩家中途切换棋盘风格后开局：该主题模型可能没预载，动态补齐再开 */
+      if (window.__loadBoardTheme && ((boardTheme === 'modern' && !window.__modernReady) || (boardTheme === 'classic' && !window.__classicReady))) {
+        try { await window.__loadBoardTheme(boardTheme); } catch (e) { /* 补载失败：3D 走既有回退 */ }
+      }
+      /* 座位紧凑重排到 1..guests.length，并同步刷新 net.js 内部所有座位表（消除退房/再来一局后的座位错位） */
+      const remap = [];
+      guests.forEach((g, k) => {
+        const target = k + 1;
+        if (g.seat !== target) {
+          remap.push([g.seat, target]);
+          g.seat = target;
+        }
+      });
+      if (remap.length && NET.remapSeats) {
+        NET.remapSeats(remap);
+        renderGuests();
+      }
+
+      const hostNick = readLocalNickname();
+      if (NET.setHostName) NET.setHostName(hostNick);
+      window.__myName = hostNick || '房主';
+
+      const chars = [selectedChar];
+      const seatsCfg = [{ idx: 0, ai: false, name: hostNick || null }];
+      guests.forEach(g => {
+        chars.push(g.charId);
+        seatsCfg.push({ idx: g.seat, ai: false, name: g.name });
+      });
+      const total = Math.min(4, Math.max(1 + guests.length, 1 + aiCount));
+      const pool = CHARACTERS.map(c => c.id).filter(id => !chars.includes(id));
+      while (chars.length < total && pool.length) {
+        chars.push(pool.shift());
+        seatsCfg.push({ idx: chars.length - 1, ai: true, name: null });
+      }
+      lastConfig = { net: true, seats: seatsCfg, chars, startMoney: +$('#opt-money').value, maxRounds: +$('#opt-rounds').value };
+      $('#net-lobby').classList.add('hidden');
+      $('#start-screen').classList.add('hidden');
+      $('#game-screen').classList.remove('hidden');
+      chatVisible(true);
+      ui.applySpeed(ui.loadSpeed(), { persist: false });
+      window.__boardTheme = boardTheme;   /* 棋盘风格随房主：本地场景 + 广播给客人 */
+      window.__seatCheck = p => !NET.isRemoteSeat(p.idx);
+      /* 在 newGame() 之前安装镜像并暂挂广播：捕获开局首回合 phase，同时不向尚未收到 start 的客人乱发早产消息 */
+      NET.installMirror({ hold: true });
+      newGame(chars, selectedChar, {
+        startMoney: lastConfig.startMoney,
+        maxRounds: lastConfig.maxRounds,
+        nickname: hostNick || '',
+        seats: seatsCfg,
+      });
+      if (window.SUPA_RTC) SUPA_RTC.setPlaying(true);   /* 房间状态 → playing（心跳上报） */
+      NET.broadcastStart({ maxRounds: lastConfig.maxRounds, theme: boardTheme });
+      NET.broadcast({ t: 'chat', from: '系统', seat: -1, text: '对局开始！祝各位发财！' });
+      BGM.setMode('game');
+      appendChat({ from: '系统', text: '对局开始！祝各位发财！' });
+      wireChatInput();
+    } finally {
+      netBusy.launch = false;
+      if (launchBtn) launchBtn.disabled = false;
+      if (window.hideBoardBoot) window.hideBoardBoot();
     }
-    const chars = [selectedChar];
-    const seatsCfg = [{ idx: 0, ai: false, name: null }];
-    guests.forEach((g, k) => {
-      chars.push(g.charId);
-      seatsCfg.push({ idx: k + 1, ai: false, name: g.name });
-    });
-    const total = Math.min(4, Math.max(1 + guests.length, 1 + aiCount));
-    const pool = CHARACTERS.map(c => c.id).filter(id => !chars.includes(id));
-    while (chars.length < total && pool.length) {
-      chars.push(pool.shift());
-      seatsCfg.push({ idx: chars.length - 1, ai: true, name: null });
-    }
-    lastConfig = { net: true, seats: seatsCfg, chars, startMoney: +$('#opt-money').value, maxRounds: +$('#opt-rounds').value };
-    $('#net-lobby').classList.add('hidden');
-    $('#start-screen').classList.add('hidden');
-    $('#game-screen').classList.remove('hidden');
-    chatVisible(true);
-    ui.applySpeed(ui.loadSpeed(), { persist: false });
-    window.__boardTheme = boardTheme;   /* 棋盘风格随房主：本地场景 + 广播给客人（此前联机开局漏设，永远经典） */
-    newGame(chars, selectedChar, {
-      startMoney: lastConfig.startMoney,
-      maxRounds: lastConfig.maxRounds,
-      seats: seatsCfg,
-    });
-    NET.installMirror();
-    if (window.SUPA_RTC) SUPA_RTC.setPlaying(true);   /* 房间状态 → playing（心跳上报） */
-    NET.sendSync();
-    NET.broadcast({ t: 'start', cfg: { maxRounds: lastConfig.maxRounds, theme: boardTheme }, snap: NET.snapshot() });
-    NET.broadcast({ t: 'chat', from: '系统', seat: -1, text: '对局开始！祝各位发财！' });
-    window.__seatCheck = p => !NET.isRemoteSeat(p.idx);
-    BGM.setMode('game');
-    if (window.hideBoardBoot) window.hideBoardBoot();
-    appendChat({ from: '系统', text: '对局开始！祝各位发财！' });
-    wireChatInput();
   }
+
   function wireChatInput() {
     const feed = $('#chat-emoji');
-    if (feed.childElementCount) return;
+    if (!feed || feed.childElementCount) return;
     ['👍', '😂', '😭', '🎉', '😱', '🔨', '💰', '🙏'].forEach(em => {
       const b = document.createElement('button');
       b.textContent = em;
@@ -616,8 +891,15 @@ const main = (() => {
       if (e.key === 'Enter') { const v = $('#chat-input').value.trim(); if (v) { NET.sendChat(v); $('#chat-input').value = ''; } }
     });
   }
+
+  function getLiveRoomCode() {
+    const c = (NET.code || ($('#net-code') && $('#net-code').textContent) || '').trim().toUpperCase();
+    return /^[A-Z0-9]{4,5}$/.test(c) ? c : '';
+  }
+
   function netLobbyInit() {
     $('#btn-net').addEventListener('click', () => {
+      resetNetButtons();
       $('#net-lobby').classList.remove('hidden');
       $('#net-chooser').classList.remove('hidden');
       $('#net-host-box').classList.add('hidden');
@@ -626,65 +908,141 @@ const main = (() => {
     $('#net-close').addEventListener('click', closeLobby);
     $('#net-cancel').addEventListener('click', closeLobby);
     $('#net-join-cancel').addEventListener('click', closeLobby);
+
+    /* 复制房间码 / 邀请链接（index.html 可选按钮） */
+    const copyCodeBtn = $('#net-copy-code');
+    if (copyCodeBtn) {
+      copyCodeBtn.addEventListener('click', async () => {
+        const code = getLiveRoomCode();
+        if (!code) { ui.toast('房间码尚未生成，请稍候', '⏳'); return; }
+        const ok = await copyToClipboard(code);
+        SFX.click();
+        ui.toast(ok ? `📋 已复制房间码：${code}` : `房间码：${code}（请手动复制）`, '📋');
+      });
+    }
+    const copyLinkBtn = $('#net-copy-link');
+    if (copyLinkBtn) {
+      copyLinkBtn.addEventListener('click', async () => {
+        const code = getLiveRoomCode();
+        if (!code) { ui.toast('房间码尚未生成，请稍候', '⏳'); return; }
+        const url = location.origin + location.pathname + '?join=' + encodeURIComponent(code);
+        const ok = await copyToClipboard(url);
+        SFX.click();
+        ui.toast(ok ? '🔗 已复制邀请链接，发给好友即可一键加入' : `邀请链接：${url}`, '🔗');
+      });
+    }
+
     $('#net-create').addEventListener('click', () => {
+      if (netBusy.create) return;
+      netBusy.create = true;
+      const createBtn = $('#net-create');
+      if (createBtn) createBtn.disabled = true;
       SFX.unlock();
+      const hostNick = readLocalNickname();
       /* 房间配置（Supabase mp_rooms 表）：创建房间时随码写入 */
-      window.__netCfg = { theme: boardTheme, maxRounds: +$('#opt-rounds').value, startMoney: +$('#opt-money').value };
+      window.__netCfg = { theme: boardTheme, maxRounds: +$('#opt-rounds').value, startMoney: +$('#opt-money').value, hostName: hostNick };
       $('#net-chooser').classList.add('hidden');
       $('#net-host-box').classList.remove('hidden');
       $('#net-code').textContent = '·····';
       netState.guests = [];
+      renderGuests();
       registerHostHandlers();
       NET.host(code => {
+        netBusy.create = false;
+        if (createBtn) createBtn.disabled = false;
         $('#net-code').textContent = code;
         NET.startHeartbeat();
       }, errType => {
+        netBusy.create = false;
+        if (createBtn) createBtn.disabled = false;
         $('#net-code').textContent = '失败';
-        $('#net-hint') && 0;
         $('.net-hint', $('#net-host-box')).textContent = '联机服务连接失败（' + errType + '），请检查网络后重试';
       });
     });
     $('#net-launch').addEventListener('click', () => {
-      if (!NET.active || !NET.isHost) return;
+      if (!NET.active || !NET.isHost || netBusy.launch) return;
       launchNetMatch();
     });
     $('#net-join-open').addEventListener('click', () => {
+      resetNetButtons();
       $('#net-chooser').classList.add('hidden');
       $('#net-join-box').classList.remove('hidden');
+      const nameInp = $('#net-join-name');
+      if (nameInp && !nameInp.value) {
+        const saved = readLocalNickname();
+        if (saved) nameInp.value = saved;
+      }
       $('#net-waiting').textContent = '加入后将自动分配角色';
     });
     $('#net-join-btn').addEventListener('click', () => {
-      const code = $('#net-join-code').value.trim().toUpperCase();
-      const name = $('#net-join-name').value.trim() || '客人';
+      if (netBusy.join) return;
+      const code = cleanName($('#net-join-code').value, '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+      const name = cleanName($('#net-join-name').value, '客人');
+      $('#net-join-code').value = code;
       if (code.length < 4) { $('#net-waiting').textContent = '请输入 5 位房间码'; return; }
+      netBusy.join = true;
+      const joinBtn = $('#net-join-btn');
+      if (joinBtn) joinBtn.disabled = true;
       SFX.unlock();
       $('#net-waiting').textContent = '连接中…';
       registerGuestHandlers();
       window.__myName = name;
       NET.join(code, name, null, welcome => {
-        if (welcome.seat < 0) { $('#net-waiting').textContent = '房间已满（最多 3 位客人）'; return; }
+        if (welcome.seat < 0) {
+          netBusy.join = false;
+          if (joinBtn) joinBtn.disabled = false;
+          $('#net-waiting').textContent = '房间已满（最多 3 位客人）';
+          return;
+        }
         window.__netGuest = true;
         try { sessionStorage.setItem('df_mp', JSON.stringify({ code, name, seat: welcome.seat, token: welcome.token || null })); } catch (e) { /* */ }
-        const c = CHARACTERS.find(x => x.id === welcome.charId);
+        const c = CHARACTERS.find(x => x.id === welcome.charId) || CHARACTERS[0];
         if (welcome.chatLog && welcome.chatLog.length) {
           welcome.chatLog.forEach(cm => appendChat(cm));
         }
         if (welcome.rejoin) {
           /* 对局中重连：房主紧随 welcome 下发 start 快照 → guestStart 重建棋盘并隐藏大厅 */
-          $('#net-waiting').innerHTML = '✅ 重连成功，正在恢复对局…';
+          $('#net-waiting').textContent = '✅ 重连成功，正在恢复对局…';
           setTimeout(() => {
-            if (!(G.started && G.players.length)) $('#net-waiting').innerHTML = '⚠️ 未收到房主的对局快照，请让房主重新分享或重建房间';
+            if (!(G.started && G.players.length)) {
+              netBusy.join = false;
+              if (joinBtn) joinBtn.disabled = false;
+              $('#net-waiting').textContent = '⚠️ 未收到房主的对局快照，请让房主重新分享或重建房间';
+            }
           }, 5000);
           return;
         }
-        const c2 = c;
-        $('#net-waiting').innerHTML = `✅ 已加入！你的角色：<b style="color:${c2.color}">${c2.emoji} ${c2.name}</b>，等待房主开始…`;
+        $('#net-waiting').innerHTML = `✅ 已加入！你的角色：<b style="color:${c.color}">${c.emoji} ${c.name}</b>，等待房主开始…`;
       }, errType => {
+        netBusy.join = false;
+        if (joinBtn) joinBtn.disabled = false;
         $('#net-waiting').textContent = '加入失败：' + errType + '（确认房间码与房主在线）';
-      }, null, stage => {
-        $('#net-waiting').textContent = '连接中…（第 ' + stage + ' 次尝试）';
+      }, null, st => {
+        $('#net-waiting').textContent = '连接中…（第 ' + st + ' 次尝试）';
       });
     });
+
+    /* 支持 ?join=CODE 邀请链接直达加入界面 */
+    try {
+      const q = new URLSearchParams(location.search);
+      if (q.get('auto') !== '1') {
+        const jc = cleanName(q.get('join'), '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+        if (jc.length >= 4) {
+          $('#net-lobby').classList.remove('hidden');
+          $('#net-chooser').classList.add('hidden');
+          $('#net-host-box').classList.add('hidden');
+          $('#net-join-box').classList.remove('hidden');
+          const codeInp = $('#net-join-code');
+          if (codeInp) codeInp.value = jc;
+          const nameInp = $('#net-join-name');
+          if (nameInp && !nameInp.value) {
+            const saved = readLocalNickname();
+            if (saved) nameInp.value = saved;
+          }
+          $('#net-waiting').textContent = `已填入邀请房间码 ${jc}，输入昵称即可加入`;
+        }
+      }
+    } catch (e) { /* */ }
   }
 
   /* ================= 移动端（纯表现层：不触碰对局逻辑） ================= */
@@ -693,30 +1051,36 @@ const main = (() => {
   function syncBoardThemeUI() {
     $$('#opt-board button').forEach(x => x.classList.toggle('on', x.dataset.bt === boardTheme));
   }
-  /* 2) 横屏门禁：本作只支持横屏。触屏设备（手机 / iPad）竖屏时盖一层「请横屏游玩」遮罩，
-   *    不再做 body 旋转舞台——旋转会让文字变竖排、抽屉跑到侧边，用户误判成布局崩坏。
-   *    桌面窄窗口不受影响（coarse() 为假）。
-   *    html.stage-short 标记矮舞台（横屏后高度 ≤520px）供 CSS 压缩顶栏 / 快报条。
-   *    能原生锁横屏的环境（PWA / 部分安卓浏览器）在首次触控时顺带尝试 screen.orientation.lock。 */
+  /* 2) 横屏门禁与自适应缩放：
+   *    - html.is-touch 标记触屏设备，供 CSS 保障触控热区与角色简介展示
+   *    - html.stage-short 标记矮舞台（横屏后高度 ≤520px）供 CSS 压缩顶栏 / 快报条
+   *    - --cr-modal-scale 专供生涯图鉴 .cr-modal（等比对齐桌面 830px）
+   *    - --modal-scale 专供常规交互弹窗（下限 0.85，保证手机横屏文字与按钮清晰可点）
+   *    - 不直接重复调用原始 V3D.resize()，交给 V3D 的 ResizeObserver 节流处理（若暴露 V3D.onResize 则安全触发） */
   function setupOrientationGate() {
     const body = document.body, rootEl = document.documentElement;
     const coarse = () => {
       try { return matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints || 0) > 0; } catch (e) { return false; }
     };
-    const apply = () => {
+    const fitStage = () => {
       const w = window.innerWidth || 0, h = window.innerHeight || 0;
-      const portrait = !!(w && h && h > w && coarse());
+      const isTouch = coarse();
+      rootEl.classList.toggle('is-touch', isTouch);
+      const portrait = !!(w && h && h > w && isTouch);
       body.classList.toggle('portrait-gate', portrait);
+      const gate = document.getElementById('rotate-gate');
+      if (gate) gate.setAttribute('aria-hidden', portrait ? 'false' : 'true');
       rootEl.classList.toggle('stage-short', !portrait && h > 0 && h <= 520);
-      /* 矮屏弹窗等比缩放比：逻辑高度锁 830（桌面档），按视口高度求缩放，
-       * 让手机上看到的弹窗内容量与桌面完全一致，只是整体同比变小。 */
-      const modalScale = Math.min(1, (h * 0.94) / 830);
-      rootEl.style.setProperty('--m-scale', modalScale.toFixed(3));
+      const crModalScale = h > 0 ? Math.min(1, (h * 0.94) / 830) : 1;
+      const modalScale = h > 0 ? Math.max(0.85, Math.min(1, (h * 0.94) / 520)) : 1;
+      rootEl.style.setProperty('--cr-modal-scale', crModalScale.toFixed(3));
+      rootEl.style.setProperty('--modal-scale', modalScale.toFixed(3));
+      rootEl.style.setProperty('--m-scale', crModalScale.toFixed(3));
       window.__stage = { w, h, rotated: false };
-      try { if (typeof V3D !== 'undefined' && V3D && typeof V3D.resize === 'function') V3D.resize(); } catch (e) { /* 3D 未就绪 */ }
+      try { if (typeof V3D !== 'undefined' && V3D && typeof V3D.onResize === 'function') V3D.onResize(); } catch (e) { /* 3D 未就绪 */ }
     };
     let timer = 0;
-    const schedule = () => { apply(); clearTimeout(timer); timer = setTimeout(apply, 120); };   /* 立即一次 + 旋转后尺寸稳定再一次 */
+    const schedule = () => { fitStage(); clearTimeout(timer); timer = setTimeout(fitStage, 120); };   /* 立即一次 + 旋转后尺寸稳定再一次 */
     window.addEventListener('resize', schedule);
     window.addEventListener('orientationchange', schedule);
     /* 回前台全量刷新：后台标签 rAF 冻结会让 tweenCash 停在中间值、面板滞后于引擎 */
@@ -725,7 +1089,7 @@ const main = (() => {
         try { ui.updatePlayers(); ui.updateHUD(); } catch (e) { /* */ }
       }
     });
-    apply();
+    fitStage();
     let lockTried = false;
     window.addEventListener('pointerdown', () => {
       if (lockTried || !coarse()) return;
@@ -755,11 +1119,11 @@ const main = (() => {
     step('sfx', () => SFX.loadSamples());
     step('bgm', () => BGM.setMode('menu'));   // 主界面音乐（首次手势后自动起播）
     window.__initStage = 'before-auto';
-    step('netLobby', netLobbyInit);
     step('nickname', () => {
       const ne = document.getElementById('opt-name');
       if (ne) ne.value = localStorage.getItem('df_nickname') || '';
     });
+    step('netLobby', netLobbyInit);
     step('records', () => {
       const rb = document.getElementById('btn-records');
       if (rb) rb.addEventListener('click', () => ui.showLeaderboard());
