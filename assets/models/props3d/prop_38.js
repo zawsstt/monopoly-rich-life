@@ -686,7 +686,7 @@ function redColumn(M, h, r) {
 /* 金龙 v2（lv4 对踞）：蜿蜒串珠身 ×6 + 背鳍列 + 颅吻颌 + 双角双须 + 双目 + 前爪
  * （baseRot 定朝向；摆动 ≤0.06rad） */
 function dragonAt(M, s, anims, phase, baseRot) {
-  var g = grp(); g.name = 'dragon-set'; var s = s || 1, i;
+  var g = grp(); g.name = 'dragon-set'; s = s || 1; var i;
   for (i = 0; i < 6; i++) {                                /* 蛇身：渐小串珠蜿蜒上升 */
     var u = i / 6;
     var b = sph(0.05 * (1 - u * 0.42) * s, M.gold,

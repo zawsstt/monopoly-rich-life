@@ -71,7 +71,8 @@ function texStone() { /* 条石：错缝双线（落影+倒角高光）+ 块内�
   for (i = 0; i < 54; i++) { g.fillStyle = R() > 0.5 ? 'rgba(88,84,76,0.16)' : 'rgba(255,254,248,0.24)'; g.fillRect(R() * S, R() * S, 3 + R() * 8, 2 + R() * 3); }
   return (_t.s = TX(c));
 }
-function texWater() { /* 河面：建筑倒影竖向亮带 + 长波亮纹 + 细碎暗波 + 闪点；每实例新建（供 offset 漂移） */
+function texWater() { /* 河面：建筑倒影竖向亮带 + 长波亮纹 + 细碎暗波 + 闪点（缓存共享避免重复建纹理泄漏） */
+  if (_t.a) return _t.a;
   var S = 256, c = cv(S, S), g = c.getContext('2d'), R = lcg(2304), i;
   g.fillStyle = '#cfe0da'; g.fillRect(0, 0, S, S);
   for (i = 0; i < 9; i++) { g.fillStyle = 'rgba(236,244,240,' + (0.1 + R() * 0.13).toFixed(3) + ')'; g.fillRect(R() * S, 0, 5 + R() * 14, S); }
@@ -80,7 +81,7 @@ function texWater() { /* 河面：建筑倒影竖向亮带 + 长波亮纹 + 细�
   for (i = 0; i < 90; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.14 + R() * 0.22).toFixed(3) + ')'; g.fillRect(R() * S, R() * S, 16 + R() * 60, 1.6); }
   for (i = 0; i < 80; i++) { g.fillStyle = 'rgba(26,52,48,' + (0.1 + R() * 0.12).toFixed(3) + ')'; g.fillRect(R() * S, R() * S, 8 + R() * 24, 1.2); }
   for (i = 0; i < 40; i++) { g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(R() * S, R() * S, 1.8, 1.8); }
-  return TX(c);
+  return (_t.a = TX(c));
 }
 function texWood() { /* 木板：分缝（落影+板口高光）+ 木纹丝 + 节疤 */
   if (_t.o) return _t.o; var S = 128, c = cv(S, S), g = c.getContext('2d'), R = lcg(2305), y, i, yy;
@@ -102,7 +103,7 @@ function texEave() { /* 檐口椽头：暗封板 + 等距圆椽头（竖向通�
   for (x = 0; x < 64; x += 8) { g.fillStyle = '#9a8666'; g.fillRect(x + 1.5, 0, 5, 16); g.fillStyle = 'rgba(255,240,210,0.35)'; g.fillRect(x + 2, 0, 1.5, 16); g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(x + 6, 0, 1, 16); }
   return (_t.e = TX(c));
 }
-function signTex(txt, bg, fg) { var c = cv(256, 64), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 256, 64); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",serif'; g.fillText(txt, 128, 34); return TX(c); }
+function signTex(txt, bg, fg) { var k = 's:' + txt + '|' + bg + '|' + fg; if (_t[k]) return _t[k]; var c = cv(256, 64), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 256, 64); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",serif'; g.fillText(txt, 128, 34); return (_t[k] = TX(c)); }
 /* ---- 手写合并构建器：同材质几何收集 → 单一 BufferGeometry/Mesh；UV 按世界尺寸烘焙 ---- */
 var BK;
 function xf(g, x, y, z, rx, ry, rz, sx, sy, sz) { g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x || 0, y || 0, z || 0), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)), new THREE.Vector3(sx || 1, sy || 1, sz || 1))); return g; }

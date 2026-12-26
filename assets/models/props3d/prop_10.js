@@ -316,7 +316,14 @@ function shutPairs(M) {
 
 /* 几何缓存（同尺寸窗/拱带共用） */
 var _gc = {};
-function geoCache(id, make) { if (!_gc[id]) _gc[id] = make(); return _gc[id]; }
+function geoCache(id, make) {
+  if (!_gc[id]) {
+    var g = make();
+    if (g) { g.userData = g.userData || {}; g.userData.shared = true; }
+    _gc[id] = g;
+  }
+  return _gc[id];
+}
 
 /* 拱带（半圆环带，骑楼廊拱 / 窗拱头）：spring line 在 y=0，挤出 +z */
 function archBandGeo(r, band, depth) {

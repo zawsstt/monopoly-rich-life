@@ -364,55 +364,61 @@ Bag.prototype.facade = function (key, cols, rows, w, hgt, x, y, z, ry) {
 /* ================= 4. 独立小件（Canvas，每实例新建） ================= */
 /* 警徽（红底金环五星 + 两侧麦穗弧 + 底盾） */
 function emblemMesh(r) {
-  var cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
-  var g = cv.getContext('2d');
-  g.fillStyle = '#a02520'; g.beginPath(); g.arc(64, 60, 44, 0, PI * 2); g.fill();
-  g.strokeStyle = '#d8b23a'; g.lineWidth = 6; g.beginPath(); g.arc(64, 60, 44, 0, PI * 2); g.stroke();
-  g.fillStyle = '#e8c250';                                                          /* 五星 */
-  g.beginPath();
-  for (var i = 0; i < 5; i++) {
-    var a = -PI / 2 + i * PI * 2 / 5, a2 = a + PI / 5;
-    g.lineTo(64 + 26 * Math.cos(a), 60 + 26 * Math.sin(a));
-    g.lineTo(64 + 10 * Math.cos(a2), 60 + 10 * Math.sin(a2));
+  var m = _tex['emblemMat'];
+  if (!m) {
+    var cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#a02520'; g.beginPath(); g.arc(64, 60, 44, 0, PI * 2); g.fill();
+    g.strokeStyle = '#d8b23a'; g.lineWidth = 6; g.beginPath(); g.arc(64, 60, 44, 0, PI * 2); g.stroke();
+    g.fillStyle = '#e8c250';                                                          /* 五星 */
+    g.beginPath();
+    for (var i = 0; i < 5; i++) {
+      var a = -PI / 2 + i * PI * 2 / 5, a2 = a + PI / 5;
+      g.lineTo(64 + 26 * Math.cos(a), 60 + 26 * Math.sin(a));
+      g.lineTo(64 + 10 * Math.cos(a2), 60 + 10 * Math.sin(a2));
+    }
+    g.closePath(); g.fill();
+    g.strokeStyle = '#d8b23a'; g.lineWidth = 7;                                       /* 两侧麦穗弧 */
+    g.beginPath(); g.arc(64, 74, 50, PI * 0.62, PI * 0.95); g.stroke();
+    g.beginPath(); g.arc(64, 74, 50, PI * 0.05, PI * 0.38); g.stroke();
+    g.fillStyle = '#e8c250'; g.fillRect(44, 104, 40, 10);                             /* 底盾牌 */
+    g.fillRect(50, 112, 28, 6);
+    var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+    m = _tex['emblemMat'] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.15, emissive: C('#6a5018'), emissiveIntensity: 0.18 });
   }
-  g.closePath(); g.fill();
-  g.strokeStyle = '#d8b23a'; g.lineWidth = 7;                                       /* 两侧麦穗弧 */
-  g.beginPath(); g.arc(64, 74, 50, PI * 0.62, PI * 0.95); g.stroke();
-  g.beginPath(); g.arc(64, 74, 50, PI * 0.05, PI * 0.38); g.stroke();
-  g.fillStyle = '#e8c250'; g.fillRect(44, 104, 40, 10);                             /* 底盾牌 */
-  g.fillRect(50, 112, 28, 6);
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.15, emissive: C('#6a5018'), emissiveIntensity: 0.18 });
   var mesh = new THREE.Mesh(new THREE.CircleGeometry(r, 24), m);
   mesh.castShadow = true;
   return mesh;
 }
 /* 红旗（金色五星；pivot 在旗杆边） */
 function flagMesh(w, h) {
-  var cv = document.createElement('canvas'); cv.width = 128; cv.height = 86;
-  var g = cv.getContext('2d');
-  g.fillStyle = '#d3221c'; g.fillRect(0, 0, 128, 86);
-  g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(0, 0, 128, 10);
-  g.fillStyle = '#f4d03c';
-  g.beginPath();                                                                    /* 大星 */
-  for (var i = 0; i < 5; i++) {
-    var a = -PI / 2 + i * PI * 2 / 5, a2 = a + PI / 5;
-    g.lineTo(22 + 13 * Math.cos(a), 24 + 13 * Math.sin(a));
-    g.lineTo(22 + 5 * Math.cos(a2), 24 + 5 * Math.sin(a2));
-  }
-  g.closePath(); g.fill();
-  var k, cx = [46, 54, 60, 54], cy = [8, 17, 28, 38];
-  for (k = 0; k < 4; k++) {                                                         /* 四小星 */
-    g.beginPath();
-    for (i = 0; i < 5; i++) {
-      var b = -PI / 2 + i * PI * 2 / 5, b2 = b + PI / 5;
-      g.lineTo(cx[k] + 5 * Math.cos(b), cy[k] + 5 * Math.sin(b));
-      g.lineTo(cx[k] + 2 * Math.cos(b2), cy[k] + 2 * Math.sin(b2));
+  var m = _tex['flagMat'];
+  if (!m) {
+    var cv = document.createElement('canvas'); cv.width = 128; cv.height = 86;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#d3221c'; g.fillRect(0, 0, 128, 86);
+    g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(0, 0, 128, 10);
+    g.fillStyle = '#f4d03c';
+    g.beginPath();                                                                    /* 大星 */
+    for (var i = 0; i < 5; i++) {
+      var a = -PI / 2 + i * PI * 2 / 5, a2 = a + PI / 5;
+      g.lineTo(22 + 13 * Math.cos(a), 24 + 13 * Math.sin(a));
+      g.lineTo(22 + 5 * Math.cos(a2), 24 + 5 * Math.sin(a2));
     }
     g.closePath(); g.fill();
+    var k, cx = [46, 54, 60, 54], cy = [8, 17, 28, 38];
+    for (k = 0; k < 4; k++) {                                                         /* 四小星 */
+      g.beginPath();
+      for (i = 0; i < 5; i++) {
+        var b = -PI / 2 + i * PI * 2 / 5, b2 = b + PI / 5;
+        g.lineTo(cx[k] + 5 * Math.cos(b), cy[k] + 5 * Math.sin(b));
+        g.lineTo(cx[k] + 2 * Math.cos(b2), cy[k] + 2 * Math.sin(b2));
+      }
+      g.closePath(); g.fill();
+    }
+    var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+    m = _tex['flagMat'] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, side: THREE.DoubleSide });
   }
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, side: THREE.DoubleSide });
   var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
   mesh.castShadow = true;
   return mesh;

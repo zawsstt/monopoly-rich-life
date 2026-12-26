@@ -421,16 +421,22 @@ Bag.prototype.seg = function (key, L, h, d, sc, offZ, yOff, p0, y0, p1, y1) {
 
 /* ================= 4. 站名牌（Canvas 纹理，独立小 mesh） ================= */
 function signMesh(text, w, h) {
-  var cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
-  var g = cv.getContext('2d');
-  g.fillStyle = '#16324e'; g.fillRect(0, 0, 256, 64);
-  for (var si = 0; si < 20; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)'; g.fillRect((si * 41) % 256, (si * 29) % 64, 3 + (si % 4), 2); }
-  g.strokeStyle = '#c8d2da'; g.lineWidth = 5; g.strokeRect(4, 4, 248, 56);
-  g.fillStyle = '#f2f6f8'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = 'bold 36px "Microsoft YaHei","PingFang SC",sans-serif';
-  g.fillText(text, 128, 34);
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.1, emissive: C('#8aa8bd'), emissiveIntensity: 0.25 });
+  var key = 'sign:' + text;
+  var tex = _tex[key];
+  if (!tex) {
+    var cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#16324e'; g.fillRect(0, 0, 256, 64);
+    for (var si = 0; si < 20; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)'; g.fillRect((si * 41) % 256, (si * 29) % 64, 3 + (si % 4), 2); }
+    g.strokeStyle = '#c8d2da'; g.lineWidth = 5; g.strokeRect(4, 4, 248, 56);
+    g.fillStyle = '#f2f6f8'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold 36px "Microsoft YaHei","PingFang SC",sans-serif';
+    g.fillText(text, 128, 34);
+    tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+    _tex[key] = tex;
+  }
+  var mKey = 'signMat:' + text;
+  var m = _tex[mKey] || (_tex[mKey] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.1, emissive: C('#8aa8bd'), emissiveIntensity: 0.25 }));
   var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
   mesh.castShadow = true;
   return mesh;
@@ -833,8 +839,8 @@ window.Special3DModern[37] = function () {
     var pb = { x: RP0.x + (RP1.x - RP0.x) * t1, z: RP0.z + (RP1.z - RP0.z) * t1 };
     var ya = 0.067 + (0.248 - 0.067) * t0, yb = 0.067 + (0.248 - 0.067) * t1;
     bag.seg('conc', 0.105, 0.026, 0.11, SC.conc, 0, 0, pa, ya, pb, yb);
-    bag.seg('rail', 0.095, 0.008, 0.008, 1, 0.052, pa, ya + 0.013, pb, yb + 0.013);
-    bag.seg('rail', 0.095, 0.008, 0.008, 1, -0.052, pa, ya + 0.013, pb, yb + 0.013);
+    bag.seg('rail', 0.095, 0.008, 0.008, 1, 0.052, 0, pa, ya + 0.013, pb, yb + 0.013);
+    bag.seg('rail', 0.095, 0.008, 0.008, 1, -0.052, 0, pa, ya + 0.013, pb, yb + 0.013);
   }
   bag.cyl('conc', 0.018, 0.022, 0.06, -0.935, 0.095, 1.046, 0, 0, 0, 12);               /* 坡墩 ×2 */
   bag.cyl('conc', 0.018, 0.022, 0.125, -0.819, 0.127, 1.108, 0, 0, 0, 12);

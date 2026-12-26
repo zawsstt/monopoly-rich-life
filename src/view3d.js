@@ -37,15 +37,42 @@ const V3D = (() => {
     } catch (e) { return true; }
   })();
   const GLB_CHARS = ['boss', 'qian', 'tang', 'tu', 'ren', 'doudou'];   // 已产出的角色（新增角色在此登记即可）
-  const glbCharCache = new Map();        // charId -> THREE.Object3D（含缩放/落地校正）
+  const glbCharCache = new Map();        // charId -> THREE.Object3D（含缩放/落地校正，共享资产）
+  const glbPending = new Map();          // charId -> [cb, ...]（并发去重，避免重复下载 2.4MB GLB）
+  let gltfLoader = null;
+  function isLiteTier() { return qualityState.tier === 'low' || qualityState.tier === 'mobile'; }
+  function markSharedAssets(root) {
+    if (!root) return;
+    root.traverse(o => {
+      if (o.isMesh) {
+        if (o.geometry) { o.geometry.userData = o.geometry.userData || {}; o.geometry.userData.shared = true; }
+        if (o.material) {
+          const ms = Array.isArray(o.material) ? o.material : [o.material];
+          ms.forEach(m => { m.userData = m.userData || {}; m.userData.shared = true; });
+        }
+      }
+    });
+  }
   function loadGlbChar(charId, cb) {
     if (!GLB_CHAR || typeof THREE === 'undefined' || !THREE.GLTFLoader) { cb && cb(null); return; }
     if (glbCharCache.has(charId)) { cb && cb(glbCharCache.get(charId)); return; }
-    new THREE.GLTFLoader().load('assets/models/glb/' + charId + '.glb', g => {
+    if (glbPending.has(charId)) { if (cb) glbPending.get(charId).push(cb); return; }
+    const cbs = cb ? [cb] : [];
+    glbPending.set(charId, cbs);
+    const finish = val => {
+      const list = glbPending.get(charId) || [];
+      glbPending.delete(charId);
+      for (let i = 0; i < list.length; i++) { try { list[i](val); } catch (_) { /* ignore */ } }
+    };
+    const rawPath = 'assets/models/glb/' + charId + '.glb';
+    const url = (typeof window !== 'undefined' && typeof window.A === 'function') ? window.A(rawPath) : rawPath;
+    if (!gltfLoader) gltfLoader = new THREE.GLTFLoader();
+    gltfLoader.load(url, g => {
       const src = g.scene;
+      const cast = !isLiteTier();
       src.traverse(o => {
         if (o.isMesh) {
-          o.castShadow = true;
+          o.castShadow = cast;
           if (o.material) {
             o.material.metalness = 0.15;       // 抵消导出的全金属默认值
             o.material.roughness = 0.85;
@@ -60,9 +87,10 @@ const V3D = (() => {
       src.scale.setScalar(s);
       const box2 = new THREE.Box3().setFromObject(src);
       src.position.y -= box2.min.y;
+      markSharedAssets(src);
       glbCharCache.set(charId, src);
-      cb && cb(src);
-    }, undefined, e => { try { console.warn('[glbchar] load fail', charId, e); } catch (_) {} cb && cb(null); });
+      finish(src);
+    }, undefined, e => { try { console.warn('[glbchar] load fail', charId, e); } catch (_) {} finish(null); });
   }
   const HOME_CAM = { pos: [0, 28.5, 24.5], target: [0, 0.4, 1.0] };
   /* ---------- fit-to-view：HOME 机位距离按容器宽高比动态计算 ----------
@@ -86,7 +114,7 @@ const V3D = (() => {
   /* 自由视角参数（两种模式都支持 360° 拖拽 + 自由缩放）：
    *   global：绕棋盘中心 yaw 无限制，pitch 8°–85°（避免贴地/顶视穿帮），缩放 14–130
    *   follow：绕被跟随角色 yaw/pitch 自由，缩放 2.6–60（近距贴身），相机最低高度 3.3（> 沿途建筑最高 ~3.0） */
-  const CAM_MIN_DIST = 14, CAM_MAX_DIST = 130;      /* global 缩放范围（与轨道控制 min/maxDistance 一致） */
+  const CAM_MIN_DIST = 14, CAM_MAX_DIST = 130;      /* 全局模式缩放范围（与轨道控制 min/maxDistance 一致） */
   const CAM_MIN_POLAR = 8 * Math.PI / 180, CAM_MAX_POLAR = 85 * Math.PI / 180;
   const FOLLOW_MIN_DIST = 2.6, FOLLOW_MAX_DIST = 60;
   const FOLLOW_MIN_Y = 3.3;          /* 跟随/骑乘时相机最低高度，杜绝切进建筑内部 */
@@ -124,6 +152,11 @@ const V3D = (() => {
   const camFw1 = new THREE.Vector3();
   const camFw2 = new THREE.Vector3();
   const CAM_UP2 = new THREE.Vector3();
+  const _followFwd = new THREE.Vector3();
+  const _kbFwd = new THREE.Vector3();
+  const _kbRgt = new THREE.Vector3();
+  const _kbMv = new THREE.Vector3();
+  const _projV = new THREE.Vector3();
   function setCamMode(m) {
     camMode = (m === 'follow') ? 'follow' : 'global';
     if (camBtn) camBtn.textContent = camMode === 'global' ? '🎥 全局视角' : '🚶 跟随视角';
@@ -132,6 +165,10 @@ const V3D = (() => {
     if (camMode === 'global') focusDefault(0.9);
     else { userOrbiting = false; markUserOrbit(); }
   }
+  function toggleCam() {
+    setCamMode(camMode === 'global' ? 'follow' : 'global');
+    return camMode;
+  }
   const DICE_HOME = { x: 5.2, z: 6.2 };  // 骰子落位（中央毡面前侧）
   const FW_COLORS = [0xffd76a, 0xff6b6b, 0x7ce8a6, 0x9fd8ff, 0xe79bff, 0xf0a818];
 
@@ -139,14 +176,15 @@ const V3D = (() => {
   let renderer = null, scene = null, camera = null, controls = null;
   let sunLight = null;              // 主平行光（画质分档动态调阴影尺寸/开关）
   let container = null, clock = null;
-  let running = false, rafId = 0, ready = false;
+  let running = false, rafId = 0, ready = false, glContextLost = false;
   let staticRoot = null, dynRoot = null, tokenRoot = null, fxRoot = null;
-  let worldT = 0, camLocks = 0;
+  let worldT = 0, camLocks = 0, activeCamTween = null;
+  let buildAnimShTick = 0;
 
   const tileMeshes = [];        // i -> pickable tile box
-  const tileTops = [];          // i -> {canvas,ctx,texture,mat}
+  const tileTops = [];          // i -> {canvas,ctx,texture,mat,lastKey}
   const buildings = [];         // i -> {group, level} | null
-  const flags = [];             // i -> {group, pivot, owner} | null
+  const flags = [];             // i -> {group, pivot, owner, level} | null
   const specials = {};          // i -> group
   const tokens = new Map();     // playerIdx -> rig
   const rides = new Map();      // playerIdx -> {group, kind, mountY}
@@ -154,18 +192,23 @@ const V3D = (() => {
   const flashList = [];         // {mat, t, dur, color, peak}
   const anims = [];             // tween 队列
   const pendingTiles = new Set();
+  const animatingTiles = new Set();  // 正在播放工地升级动画的格号（期间保持建筑隐藏）
+  let animCache = [];           // 扁平动画回调缓存（取代每帧 2000 节点递归 traverse）
+  let animCacheDirty = true;
+  let pickTargets = [];         // 拾取白名单（仅地砖/特建/地产，跳过书房 629 mesh + 821 书脊）
+  let pickTargetsDirty = true;
 
   let dice = null, diceRolling = false;
   let activeRing = null, activeIdx = -1;
   let luckyRing = null, luckyIdx = -2;
+  let hoverFrame = null;        // 抬升 3D 悬停亮框（满级楼上也清晰可见）
+  let pickFramesGroup = null;   // 选格模式抬升 3D 高亮框组
   let potPile = null, potScaleCur = 1, potScaleTgt = 1;
-  let fountainTile = -1;
 
   let onTileClickExternal = null;
   let hoverIdx = -1, prevHoverIdx = -1, lastHoverCast = 0;
-  let followIdx = -1, lastMoveT = 0, userOrbiting = false;
+  let followIdx = -1, userOrbiting = false;
   let lastUserOrbitT = 0;              // 最近一次用户拖拽/滚轮时刻（跟随模式 4s 无操作回归计时）
-  let curPhase = '';
 
   /* ---------- 用户接管相机（两种模式统一入口） ----------
    * beginUserOrbit：从相机现状续接球坐标（MiniOrbit 的 cur/des 在跟随驱动期间已过期，
@@ -206,15 +249,15 @@ const V3D = (() => {
     } else {
       const dist = camera.position.distanceTo(controls.target);
       const spd = Math.min(60, Math.max(14, dist * 0.75)) * dt;
-      const fwd = new THREE.Vector3(controls.target.x - camera.position.x, 0, controls.target.z - camera.position.z);
-      if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
-      fwd.normalize();
-      const rgt = new THREE.Vector3(-fwd.z, 0, fwd.x);
-      const mv = new THREE.Vector3().addScaledVector(fwd, dz * spd).addScaledVector(rgt, dx * spd);
-      const nx = controls.target.x + mv.x, nz = controls.target.z + mv.z;
+      _kbFwd.set(controls.target.x - camera.position.x, 0, controls.target.z - camera.position.z);
+      if (_kbFwd.lengthSq() < 1e-6) _kbFwd.set(0, 0, -1);
+      _kbFwd.normalize();
+      _kbRgt.set(-_kbFwd.z, 0, _kbFwd.x);
+      _kbMv.set(0, 0, 0).addScaledVector(_kbFwd, dz * spd).addScaledVector(_kbRgt, dx * spd);
+      const nx = controls.target.x + _kbMv.x, nz = controls.target.z + _kbMv.z;
       if (Math.abs(nx) > 46 || Math.abs(nz) > 34) return;   /* 别推出桌面太远 */
       controls.target.x = nx; controls.target.z = nz;
-      camera.position.x += mv.x; camera.position.z += mv.z;
+      camera.position.x += _kbMv.x; camera.position.z += _kbMv.z;
       camera.lookAt(controls.target);
       userOrbiting = true; markUserOrbit();
     }
@@ -296,28 +339,46 @@ const V3D = (() => {
     return tex;
   }
   function disposeGroup(g) {
+    if (!g) return;
     g.traverse(o => {
-      if (o.isMesh && o.geometry) { try { o.geometry.dispose(); } catch (e) { /* ignore */ } }
-      if (o.isSprite && o.material && o.material.map) { try { o.material.map.dispose(); } catch (e) { /* ignore */ }
-        try { o.material.dispose(); } catch (e) { /* ignore */ } }
+      if ((o.isMesh || o.isPoints || o.isLine) && o.geometry) {
+        if (!(o.geometry.userData && o.geometry.userData.shared)) {
+          try { o.geometry.dispose(); } catch (e) { /* ignore */ }
+        }
+      }
+      if (o.isPoints && o.material) {
+        if (!(o.material.userData && o.material.userData.shared)) {
+          try { o.material.dispose(); } catch (e) { /* ignore */ }
+        }
+      }
+      if (o.isMesh && o.material && !Array.isArray(o.material) && o.material.userData && o.material.userData.owned) {
+        try { o.material.dispose(); } catch (e) { /* ignore */ }
+      }
+      if (o.isSprite && o.material) {
+        if (o.material.map) { try { o.material.map.dispose(); } catch (e) { /* ignore */ } }
+        try { o.material.dispose(); } catch (e) { /* ignore */ }
+      }
     });
     if (g.parent) g.parent.remove(g);
   }
-  /* 深释放（几何 + 材质 + 贴图）：只用于「资产完全私有」的对象——Char3D 精修角色每次实例化都新建材质与 2~4 张 canvas 贴图
-   * （boss：衬衫/马甲/马甲粗糙度/胸针），此前 disposeGroup 只释放几何 → 每次重开泄漏 ~10 张纹理（浏览器 E2E 实测 +9~10/局）。
-   * 不能用于建筑/骑乘车辆/buildings3d 回退角色：它们的工厂有模块级材质或纹理缓存（police_car _texCache、buildings3d _matCache），
-   * 释放后下一次实例化会拿到已销毁的贴图。 */
+  /* 深释放（几何 + 材质 + 贴图）：只用于「资产完全私有」的对象（Char3D 精修角色 / 私有底环等），
+   * 自动跳过 userData.shared === true 的共享几何/材质（如 GLB 缓存、共享地砖/旗杆几何）。 */
   const TEX_SLOTS = ['map', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap', 'alphaMap', 'bumpMap', 'aoMap', 'lightMap', 'specularMap'];
   function disposeDeep(g) {
     if (!g) return;
     const mats = new Set();
     g.traverse(o => {
-      if (o.isMesh && o.geometry) { try { o.geometry.dispose(); } catch (e) { /* ignore */ } }
-      if ((o.isMesh || o.isSprite) && o.material) {
+      if ((o.isMesh || o.isPoints || o.isLine) && o.geometry) {
+        if (!(o.geometry.userData && o.geometry.userData.shared)) {
+          try { o.geometry.dispose(); } catch (e) { /* ignore */ }
+        }
+      }
+      if ((o.isMesh || o.isSprite || o.isPoints || o.isLine) && o.material) {
         if (Array.isArray(o.material)) o.material.forEach(m => mats.add(m)); else mats.add(o.material);
       }
     });
     mats.forEach(m => {
+      if (m.userData && m.userData.shared) return;
       TEX_SLOTS.forEach(k => { const t = m[k]; if (t && t.isTexture) { try { t.dispose(); } catch (e) { /* ignore */ } } });
       try { m.dispose(); } catch (e) { /* ignore */ }
     });
@@ -325,7 +386,17 @@ const V3D = (() => {
   }
   function disposeRig(rig) {
     if (!rig || !rig.group) return;
-    if (rig.privateAssets) disposeDeep(rig.group); else disposeGroup(rig.group);
+    /* GLB 角色与 glbCharCache 共享几何/材质/贴图：释放 rig 前先摘离共享 model，
+     * 只释放归属本 rig 的底座色环、名字牌、影子片等私有节点，绝不销毁 GLB 缓存 */
+    if (rig.glb && rig.model && rig.model.parent === rig.group) {
+      rig.group.remove(rig.model);
+      disposeDeep(rig.group);
+    } else if (rig.privateAssets) {
+      disposeDeep(rig.group);
+    } else {
+      disposeGroup(rig.group);
+    }
+    animCacheDirty = true;
   }
   function shadowDirty() {
     if (renderer && renderer.shadowMap) renderer.shadowMap.needsUpdate = true;
@@ -429,8 +500,9 @@ const V3D = (() => {
   function perfDowngrade() {
     if (perfMon.applied === 0) {
       setEnvPart('window', false);
+      setEnvPart('extra-light', false);
       perfMon.applied = 1;
-      try { console.info('[view3d] 性能降级 #1：关闭书房窗景（透明面片）'); } catch (e) { /* ignore */ }
+      try { console.info('[view3d] 性能降级 #1：关闭书房窗景与装饰点光源'); } catch (e) { /* ignore */ }
     } else if (perfMon.applied === 1) {
       setEnvPart('shelf', false);
       perfMon.applied = 2;
@@ -448,7 +520,7 @@ const V3D = (() => {
     }
     /* applied===4：已到底，不再降（不反复） */
   }
-  /* 开局即判：低端设备（核心数/内存偏低）不等掉帧，直接先关掉最贵的窗景 */
+  /* 开局即判：低端设备（核心数/内存偏低）不等掉帧，直接先关掉最贵的窗景/书架/装饰点光源 */
   function prefLightenOnLowEnd() {
     let low = false;
     let why = '';
@@ -462,10 +534,9 @@ const V3D = (() => {
       else if (mem <= 3) { low = true; why = mem + 'GB'; }
     } catch (e) { /* ignore */ }
     if (!low) return;
-    /* 低端直接跳过前两级：窗景 + 书架一起关，实测 9.7fps → 39fps（4 倍）。
-     * 留下的墙/地/桌/台灯/地毯足够维持书房氛围，棋盘本身完全不受影响。 */
     const w = setEnvPart('window', false);
     const sh = setEnvPart('shelf', false);
+    setEnvPart('extra-light', false);
     perfMon.applied = 2;
     try { console.info('[view3d] 低端设备预降级（' + why + '）：窗景 ' + w + ' + 书架 ' + sh + ' 个节点已关闭'); } catch (e) { /* ignore */ }
   }
@@ -490,7 +561,7 @@ const V3D = (() => {
   }
   function perfTick(dt) { perfTickMs(dt * 1000); }
 
-  /* ---------- 轻量轨道控制（js/lib/OrbitControls 未被 index.html 引入时的兜底） ---------- */
+  /* ---------- 轻量轨道控制（鼠标拖拽 + 滚轮缩放 + 单指轨道 / 双指捏合平移） ---------- */
   function MiniOrbit(cam, dom) {
     const self = this;
     this.target = new THREE.Vector3(0, 0.4, 0);
@@ -498,56 +569,55 @@ const V3D = (() => {
     this.minDistance = CAM_MIN_DIST; this.maxDistance = CAM_MAX_DIST;
     this.minPolarAngle = CAM_MIN_POLAR; this.maxPolarAngle = CAM_MAX_POLAR;
     this.dampingFactor = 0.09;
-    let cur = { r: 50, phi: 0.78, theta: 0 };
-    let des = { r: 50, phi: 0.78, theta: 0 };
+    const cur = { r: 50, phi: 0.78, theta: 0 };
+    const des = { r: 50, phi: 0.78, theta: 0 };
     let dragging = false, lx = 0, ly = 0;
     const lastPos = new THREE.Vector3();
-    /* ---- 触控指针管理（Pointer Events，与鼠标路径互斥：pointerType==='touch' 走触控）----
-     * 单指 = 轨道旋转（global 绕目标点 / follow 绕角色，与鼠标拖拽同一套 des/钳制）
-     * 双指捏合 = dolly 缩放（orbitZoom，沿用 global 14–130 / follow 2.6–60 钳制）
-     * 双指拖动 = 平移 target（仅 global；follow 模式忽略平移，避免跟随机位被拖散）
-     * dragging 在任何触控手势期间保持 true：抑制 update() 的 syncFromCamera 覆盖未收敛的 des */
+    const _orbRight = new THREE.Vector3();
+    const _orbUp = new THREE.Vector3();
+    const _orbOff = new THREE.Vector3();
     const touches = new Map();          // pointerId -> {x, y}
     let touchOrbitId = null;            // 当前驱动单指轨道的触点
     let pinchD = 0, pinchCX = 0, pinchCY = 0, pinchDirty = false;
     this.activeTouches = function () { return touches.size; };
-    this.gestureStats = { orbit: 0, pinch: 0, pan: 0 };   // 诊断计数（冒烟/真机排障）
+    this.gestureStats = { orbit: 0, pinch: 0, pan: 0 };
+    function firstTwoTouches() {
+      let a = null, b = null;
+      for (const v of touches.values()) { if (!a) a = v; else { b = v; break; } }
+      return [a, b];
+    }
     function pinchAnchor() {
-      const pts = Array.from(touches.values());
-      if (pts.length >= 2) {
-        pinchD = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
-        pinchCX = (pts[0].x + pts[1].x) / 2;
-        pinchCY = (pts[0].y + pts[1].y) / 2;
+      if (touches.size >= 2) {
+        const pair = firstTwoTouches();
+        pinchD = Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y) || 1;
+        pinchCX = (pair[0].x + pair[1].x) / 2;
+        pinchCY = (pair[0].y + pair[1].y) / 2;
       }
       pinchDirty = false;
     }
-    /* 屏幕像素位移 → target 世界平移（内容跟手：相机反向移动） */
     function panBy(dx, dy) {
       if (!dx && !dy) return;
       const dist = Math.max(2, cam.position.distanceTo(self.target));
       let elH = 600;
       try { elH = dom.clientHeight || (window && window.innerHeight) || 600; } catch (e) { /* ignore */ }
       const s = 2 * dist * Math.tan((cam.fov || 45) * Math.PI / 360) / elH;
-      cam.updateMatrix();   /* 取当前朝向的屏幕右/上基向量（lookAt 只更新四元数） */
-      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrix, 0);
-      const up = new THREE.Vector3().setFromMatrixColumn(cam.matrix, 1);
-      self.target.addScaledVector(right, -dx * s);
-      self.target.addScaledVector(up, dy * s);
-      /* 别把 target 推出桌面太远（与键盘镜头同一边界），高度分量不动 */
+      cam.updateMatrix();
+      _orbRight.setFromMatrixColumn(cam.matrix, 0);
+      _orbUp.setFromMatrixColumn(cam.matrix, 1);
+      self.target.addScaledVector(_orbRight, -dx * s);
+      self.target.addScaledVector(_orbUp, dy * s);
       self.target.x = Math.min(46, Math.max(-46, self.target.x));
       self.target.z = Math.min(34, Math.max(-34, self.target.z));
       self.gestureStats.pan++;
     }
-    /* 双指增量每帧合并结算：两根手指的 pointermove 是分开到达的，逐事件结算会产生瞬时距离畸变
-     * （平行平移时先动的手指让间距先变再复原，靠近 min/maxDistance 钳制边界时缩放会漂移） */
     function applyPinch() {
       if (!pinchDirty) return;
       pinchDirty = false;
       if (touches.size < 2) return;
-      const pts = Array.from(touches.values());
-      const nd = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const pair = firstTwoTouches();
+      const nd = Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y) || 1;
       if (pinchD > 0 && Math.abs(nd - pinchD) > 0.01) { self.orbitZoom(pinchD / nd); self.gestureStats.pinch++; }
-      const cx = (pts[0].x + pts[1].x) / 2, cy = (pts[0].y + pts[1].y) / 2;
+      const cx = (pair[0].x + pair[1].x) / 2, cy = (pair[0].y + pair[1].y) / 2;
       if (camMode === 'global') panBy(cx - pinchCX, cy - pinchCY);
       pinchD = nd; pinchCX = cx; pinchCY = cy;
     }
@@ -561,7 +631,6 @@ const V3D = (() => {
         touchOrbitId = e.pointerId;
         lx = sp.x; ly = sp.y;
       } else {
-        /* 第二根手指落下 → 单指轨道切捏合/平移（丢掉旋转残余，避免跳变） */
         dragging = true;
         touchOrbitId = null;
         pinchAnchor();
@@ -582,8 +651,7 @@ const V3D = (() => {
     function touchUp(e) {
       touches.delete(e.pointerId);
       if (touches.size === 1) {
-        /* 双指收成单指：以剩余触点为新轨道锚点（不跳变） */
-        const rest = Array.from(touches.entries())[0];
+        const rest = touches.entries().next().value;
         dragging = true;
         touchOrbitId = rest[0];
         lx = rest[1].x; ly = rest[1].y;
@@ -604,13 +672,14 @@ const V3D = (() => {
     }
 
     this.syncFromCamera = function () {
-      const off = cam.position.clone().sub(self.target);
-      const r = Math.max(0.001, off.length());
-      const phi = Math.acos(Math.min(1, Math.max(-1, off.y / r)));
-      const theta = Math.atan2(off.x, off.z);
-      cur = { r, phi, theta }; des = { r, phi, theta };
+      _orbOff.copy(cam.position).sub(self.target);
+      const r = Math.max(0.001, _orbOff.length());
+      const phi = Math.acos(Math.min(1, Math.max(-1, _orbOff.y / r)));
+      const theta = Math.atan2(_orbOff.x, _orbOff.z);
+      cur.r = des.r = r;
+      cur.phi = des.phi = phi;
+      cur.theta = des.theta = theta;
     };
-    /* 测试/程序化自由视角统一接口：拖拽增量（弧度）+ 缩放倍率 */
     this.orbitDrag = function (dTheta, dPhi) {
       des.theta -= dTheta;
       des.phi = Math.min(self.maxPolarAngle, Math.max(self.minPolarAngle, des.phi - dPhi));
@@ -618,11 +687,9 @@ const V3D = (() => {
     this.orbitZoom = function (f) {
       des.r = Math.min(self.maxDistance, Math.max(self.minDistance, des.r * f));
     };
-    this.update = function (dt) {
+    this.update = function (dt, minY) {
       if (!self.enabled) return;
-      applyPinch();   /* 双指捏合/平移：每帧合并结算一次 */
-      /* 相机被程序外部移动（follow 跟随 lerp / 运镜收尾）时，从相机现状续接球坐标，
-       * 避免旧 cur/des 每帧把相机拽回旧机位 —— 与 OrbitControls 每帧读相机的语义一致 */
+      applyPinch();
       if (!dragging && lastPos.lengthSq() > 0 && cam.position.distanceToSquared(lastPos) > 1e-8) {
         self.syncFromCamera();
       }
@@ -632,24 +699,28 @@ const V3D = (() => {
       cur.theta += (des.theta - cur.theta) * k;
       const phi = Math.min(self.maxPolarAngle, Math.max(self.minPolarAngle, cur.phi));
       const r = Math.min(self.maxDistance, Math.max(self.minDistance, cur.r));
+      let py = self.target.y + r * Math.cos(phi);
+      if (minY != null && py < minY) {
+        py = minY;
+        const maxPhi = Math.acos(Math.min(1, Math.max(-1, (minY - self.target.y) / Math.max(0.001, r))));
+        if (des.phi > maxPhi) des.phi = maxPhi;
+        cur.phi = Math.min(cur.phi, maxPhi);
+      }
       cam.position.set(
-        self.target.x + r * Math.sin(phi) * Math.sin(cur.theta),
-        self.target.y + r * Math.cos(phi),
-        self.target.z + r * Math.sin(phi) * Math.cos(cur.theta));
+        self.target.x + r * Math.sin(cur.phi) * Math.sin(cur.theta),
+        py,
+        self.target.z + r * Math.sin(cur.phi) * Math.cos(cur.theta));
       cam.lookAt(self.target);
       lastPos.copy(cam.position);
     };
-    /* 鼠标路径（保持原行为）：button 0 按下拖拽轨道；touch 走上面的触控路径 */
     dom.addEventListener('pointerdown', e => {
       if (e.pointerType === 'touch') { touchDown(e); return; }
-      if (e.button === 0) { dragging = true; const sp = toStage(e.clientX, e.clientY); lx = sp.x; ly = sp.y; }
+      if (e.button === 0 && self.enabled) { dragging = true; const sp = toStage(e.clientX, e.clientY); lx = sp.x; ly = sp.y; }
     });
     window.addEventListener('pointerup', e => {
       if (e.pointerType === 'touch') { touchUp(e); return; }
       dragging = false;
     });
-    /* 后续手指落在 canvas 之上的 HUD 浮层（#center-status 等 pointer-events:auto 元素）时，canvas 收不到它的
-     * pointerdown；只要 canvas 上已有触控会话，就让它在 window 层加入手势（不抢它的指针捕获，避免影响 HUD 点击） */
     window.addEventListener('pointerdown', e => {
       if (e.pointerType !== 'touch' || !touches.size || touches.has(e.pointerId) || e.target === dom) return;
       touchDown(e, true);
@@ -666,38 +737,41 @@ const V3D = (() => {
       lx = sp.x; ly = sp.y;
     });
     dom.addEventListener('wheel', e => {
+      if (!self.enabled) return;
       e.preventDefault();
       des.r = Math.min(self.maxDistance, Math.max(self.minDistance, des.r * (1 + e.deltaY * 0.0011)));
     }, { passive: false });
   }
 
   function makeControls() {
-    if (typeof THREE.OrbitControls === 'function') {
-      const c = new THREE.OrbitControls(camera, renderer.domElement);
-      /* damping 关闭：带 damping 时用户拖拽停止后 sphericalDelta 指数衰减但永不清零，
-       * 会造成 global 机位残余漂移；关闭后松手即停，运镜收尾靠 syncFromCamera 续接 */
-      c.enableDamping = false;
-      c.minDistance = CAM_MIN_DIST; c.maxDistance = CAM_MAX_DIST;
-      c.minPolarAngle = CAM_MIN_POLAR; c.maxPolarAngle = CAM_MAX_POLAR;
-      c.target.set(HOME_CAM.target[0], HOME_CAM.target[1], HOME_CAM.target[2]);
-      c.syncFromCamera = function () { /* OrbitControls.update 每帧从相机反推，无需同步 */ };
-      /* 与 MiniOrbit 一致的程序化自由视角接口（绕 target 直接转相机，update 每帧反推不冲突） */
-      c.orbitDrag = function (dTheta, dPhi) {
-        const sph = new THREE.Spherical().setFromVector3(camera.position.clone().sub(c.target));
-        sph.theta -= dTheta;
-        sph.phi = Math.min(c.maxPolarAngle, Math.max(c.minPolarAngle, sph.phi - dPhi));
-        camera.position.copy(c.target).add(new THREE.Vector3().setFromSpherical(sph));
-        camera.lookAt(c.target);
-      };
-      c.orbitZoom = function (f) {
-        const off = camera.position.clone().sub(c.target);
-        off.multiplyScalar(Math.min(c.maxDistance, Math.max(c.minDistance, off.length() * f)) / off.length());
-        camera.position.copy(c.target).add(off);
-        camera.lookAt(c.target);
-      };
-      return c;
-    }
     return new MiniOrbit(camera, renderer.domElement);
+  }
+
+  /* 恢复 WebGL 上下文后将所有 CanvasTexture 重新标脏，避免黑块 */
+  function flagAllCanvasTextures() {
+    if (!scene) return;
+    scene.traverse(o => {
+      const ms = (o.isMesh || o.isSprite) && o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : null;
+      if (!ms) return;
+      for (const m of ms) {
+        if (!m) continue;
+        for (const k of TEX_SLOTS) {
+          const t = m[k];
+          if (t && t.isTexture) t.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  /* ================= 节流缩放（ResizeObserver + rAF 合并） ================= */
+  let resizeRaf = 0, resizeObs = null;
+  let lastResizeW = 0, lastResizeH = 0, lastResizePr = 0;
+  function scheduleResize() {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      resize();
+    });
   }
 
   /* ================= 初始化渲染器 ================= */
@@ -705,8 +779,6 @@ const V3D = (() => {
     container = boardWrapEl || document.getElementById('board-wrap');
     if (!container || typeof THREE === 'undefined') return false;
     if (!renderer) {
-      /* 画质分档：创建 renderer 前探测（antialias 只能在创建时决定）。
-       * ?quality=low|high|medium 强制覆盖；触控+小屏自动 mobile；桌面维持原状 high */
       const q = detectQuality();
       qualityState.auto = q.auto;
       qualityState.forced = q.forced;
@@ -724,24 +796,57 @@ const V3D = (() => {
       el.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:10;display:block;touch-action:none;';
       container.insertBefore(el, container.firstChild);
       bindPointer(el);
+      /* WebGL 上下文丢失/恢复保护（移动端/切后台显存回收后可自动恢复而非永久黑屏） */
+      el.addEventListener('webglcontextlost', e => {
+        try { e.preventDefault(); } catch (_) { /* ignore */ }
+        glContextLost = true;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        try { console.warn('[view3d] WebGL context lost, pausing render loop'); } catch (_) { /* ignore */ }
+      }, false);
+      el.addEventListener('webglcontextrestored', () => {
+        glContextLost = false;
+        invalidateMaterials();
+        flagAllCanvasTextures();
+        shadowDirty();
+        lastTick = performance.now();
+        if (clock) clock.getDelta();
+        if (running && !rafId) rafId = requestAnimationFrame(rafCb);
+        try { console.info('[view3d] WebGL context restored'); } catch (_) { /* ignore */ }
+      }, false);
       /* iOS Safari：canvas 上双指会触发页面 gesturestart 缩放（与游戏捏合手势冲突）→ 屏蔽 */
       el.addEventListener('gesturestart', e => { try { e.preventDefault(); } catch (err) { /* ignore */ } });
       el.addEventListener('gesturechange', e => { try { e.preventDefault(); } catch (err) { /* ignore */ } });
-    /* 键盘辅助视角：WASD/方向键（模块复盘） */
-    window.addEventListener('keydown', e => {
-      const t = e.target;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      const c = e.code;
-      if (c === 'KeyW' || c === 'ArrowUp' || c === 'KeyA' || c === 'ArrowLeft' ||
-          c === 'KeyS' || c === 'ArrowDown' || c === 'KeyD' || c === 'ArrowRight') {
-        if (!document.body.classList.contains('v3d-on')) return;
-        v3dKeys[c] = true;
-        if (c.indexOf('Arrow') === 0) e.preventDefault();
+      /* 键盘辅助视角：WASD/方向键 */
+      window.addEventListener('keydown', e => {
+        const t = e.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+        const c = e.code;
+        if (c === 'KeyW' || c === 'ArrowUp' || c === 'KeyA' || c === 'ArrowLeft' ||
+            c === 'KeyS' || c === 'ArrowDown' || c === 'KeyD' || c === 'ArrowRight') {
+          if (!document.body.classList.contains('v3d-on')) return;
+          v3dKeys[c] = true;
+          if (c.indexOf('Arrow') === 0) e.preventDefault();
+        }
+      });
+      window.addEventListener('keyup', e => { v3dKeys[e.code] = false; });
+      window.addEventListener('blur', () => { for (const k in v3dKeys) v3dKeys[k] = false; });
+      /* 标签页显隐切换：回前台重置时钟与 FPS 采样窗口，避免后台节流误触发永久性能降级 */
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          if (clock) clock.getDelta();
+          perfMon.lowSince = 0;
+          perfMon.samples.length = 0;
+          lastTick = performance.now();
+          if (running && !rafId && !glContextLost) rafId = requestAnimationFrame(rafCb);
+        }
+      });
+      /* 容器尺寸监听（ResizeObserver + rAF 合并，替代高频裸 resize 重建缓冲） */
+      if (typeof ResizeObserver === 'function') {
+        resizeObs = new ResizeObserver(() => scheduleResize());
+        resizeObs.observe(container);
+      } else {
+        window.addEventListener('resize', scheduleResize);
       }
-    });
-    window.addEventListener('keyup', e => { v3dKeys[e.code] = false; });
-    window.addEventListener('blur', () => { for (const k in v3dKeys) v3dKeys[k] = false; });
-      window.addEventListener('resize', resize);
     }
     return true;
   }
@@ -749,9 +854,41 @@ const V3D = (() => {
   function show(v) {
     running = v;
     if (v) startLoop();
-    else if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    else {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (hbWatch) { clearInterval(hbWatch); hbWatch = 0; }
+    }
     if (renderer) renderer.domElement.style.display = v ? 'block' : 'none';
-    if (v) resize();
+    if (v) scheduleResize();
+  }
+
+  /* ---------- 轻量程序化室内环境贴图（1 次 PMREM 烘焙，让金属/玻璃/水面具备真实高光反射） ---------- */
+  function buildProceduralEnv() {
+    if (!renderer || !scene || isLiteTier() || typeof THREE.PMREMGenerator !== 'function') return;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x1a130d);
+      const mkPanel = (color, w, h, x, y, z, rx, ry) => {
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
+        m.position.set(x, y, z);
+        if (rx) m.rotation.x = rx;
+        if (ry) m.rotation.y = ry;
+        envScene.add(m);
+      };
+      mkPanel(0xffe9c4, 16, 16, 0, 12, 0, Math.PI / 2, 0);     // 顶棚暖光面
+      mkPanel(0xffcfa0, 10, 7, 10, 4, 8, 0, -Math.PI / 4);     // 暖台灯高光片
+      mkPanel(0x9ec5f0, 12, 8, -10, 5, -10, 0, Math.PI / 4);   // 窗外晚霞冷暖反光面
+      mkPanel(0x3a2819, 20, 20, 0, -10, 0, -Math.PI / 2, 0);   // 暖木地面反射
+      const rt = pmrem.fromScene(envScene, 0.04);
+      scene.environment = rt.texture;
+      envScene.traverse(o => {
+        if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
+      });
+      pmrem.dispose();
+    } catch (e) { /* 无 WebGL 扩展或 headless 桩环境静默降级 */ }
   }
 
   /* ================= 场景静态构建（一次） ================= */
@@ -766,7 +903,7 @@ const V3D = (() => {
     camera.lookAt(0, 0, 0);
 
     controls = makeControls();
-    refreshHomeCam();   /* 按初始宽高比算出 fit 机位，flyover/focusDefault/nofly 全部消费该值 */
+    refreshHomeCam();
 
     staticRoot = new THREE.Group(); scene.add(staticRoot);
     dynRoot = new THREE.Group(); scene.add(dynRoot);
@@ -777,136 +914,58 @@ const V3D = (() => {
     scene.add(new THREE.HemisphereLight(0xf2f7ea, 0x0d211a, 0.52));
     scene.add(new THREE.AmbientLight(0xffffff, 0.2));
     const sun = new THREE.DirectionalLight(0xfff1d6, 1.12);
+    sun.name = 'main-sun';
+    sun.userData.isMainSun = true;
     sun.position.set(26, 44, 18);
-    const shadowSize = qualityState.shadow > 0 ? qualityState.shadow : 2048;   // 分档：high 2048 / mobile 1024
+    const shadowSize = qualityState.shadow > 0 ? qualityState.shadow : 2048;
     sun.castShadow = qualityState.shadow > 0 && !qualityState.shadowsOff;
     sun.shadow.mapSize.set(shadowSize, shadowSize);
-    sun.shadow.camera.left = -38; sun.shadow.camera.right = 38;
-    sun.shadow.camera.top = 38; sun.shadow.camera.bottom = -38;
-    sun.shadow.camera.near = 8; sun.shadow.camera.far = 120;
+    /* 收紧阴影视锥贴合棋盘 (±22.3×±16.3 + 桌面边环)：纹素密度提升 ~1.9× 且自动剔除远景书架 */
+    sun.shadow.camera.left = -28; sun.shadow.camera.right = 28;
+    sun.shadow.camera.top = 23; sun.shadow.camera.bottom = -23;
+    sun.shadow.camera.near = 10; sun.shadow.camera.far = 105;
     sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
     sunLight = sun;
     scene.add(sun);
     const fill = new THREE.DirectionalLight(0xbfd8ff, 0.22);
+    fill.name = 'fill-light';
     fill.position.set(-26, 20, -16);
     scene.add(fill);
 
-    buildTable();
+    const hasEnv3D = !!(window.Environment3D && typeof window.Environment3D.replace === 'function');
+    if (!hasEnv3D) buildTable();
     buildBoardFrame();
     buildRoadRing();
     buildTiles();
     buildCenterFelt();
     buildCenterDecor();
     buildDice();
-    buildTableScatter();
+    if (!hasEnv3D) buildTableScatter();
     buildActiveRing();
     buildLuckyRing();
+    buildHighlightFrames();
 
-    /* 书房环境接管（assets/models/specials3d/environment.js，可选增强：移除毛毡圆桌与散件，搭建书房+书桌场景） */
-    try {
-      if (window.Environment3D && typeof window.Environment3D.replace === 'function') {
-        window.Environment3D.replace({ THREE: THREE, scene: scene, staticRoot: staticRoot });
-      }
-    } catch (e) { window.__errs && window.__errs.push('env3d: ' + e.message); }
+    /* 书房环境接管（assets/models/specials3d/environment.js） */
+    if (hasEnv3D) {
+      try {
+        window.Environment3D.replace({
+          THREE: THREE, scene: scene, staticRoot: staticRoot,
+          quality: qualityState.tier, liteLights: isLiteTier(),
+        });
+      } catch (e) { window.__errs && window.__errs.push('env3d: ' + e.message); }
+    }
 
-    /* 静态几何合并：实测无收益（1716→1137 mesh，但 baseline 54fps 反而掉到 30fps，
-     * 说明瓶颈不在 drawCall 而在填充率/每帧 JS）。默认关闭，留 ?merge=1 供后续排查。 */
-    try {
-      const mv = new URLSearchParams(location.search).get('merge');
-      if (mv === '1') {
-        const mr = mergeStaticMeshes(staticRoot);
-        if (mr) console.info('[merge] staticRoot mesh ' + mr.before + ' → ' + mr.after);
-      }
-    } catch (e) { window.__errs && window.__errs.push('merge: ' + e.message); }
+    buildProceduralEnv();
 
-    /* 低端设备开局即降级（不等掉帧）：关窗景，收益最大且不影响玩法 */
+    /* 低端设备开局即降级（不等掉帧）：关窗景/书架/装饰点光源 */
     try { prefLightenOnLowEnd(); } catch (e) { /* ignore */ }
 
-    /* 建筑升级工地动画：把主场景交给动画模块（动画组直接挂在 scene 上，用完自销毁） */
+    /* 建筑升级工地动画：把主场景交给动画模块 */
     try {
       if (window.BuildAnim3D) BuildAnim3D.setScene(scene);
     } catch (e) { window.__errs && window.__errs.push('buildAnim bind: ' + e.message); }
-  }
-
-  /* ---------- 静态几何合并（按材质 + 阴影设置分组，顶点烘进世界矩阵）----------
-   * 同材质的多零件（拘留所 327 件、书架 328 件）逐件绘制时，每帧 CPU 要提交上千次 drawCall；
-   * 低端 CPU 跟不上就掉到个位数帧率。合并后视觉完全一致，drawCall 降到材质数级别。
-   * ?merge=0 可关闭（用于对比排查）。 */
-  function mergeStaticMeshes(root) {
-    if (!root) return null;
-    try {
-      const v = new URLSearchParams(location.search).get('merge');
-      if (v === '0') return null;
-    } catch (e) { /* ignore */ }
-
-    root.updateMatrixWorld(true);
-    const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
-    const buckets = new Map();
-    let before = 0;
-
-    root.traverse(o => {
-      if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) return;
-      if (Array.isArray(o.material) || !o.material) return;
-      if (o.userData && (o.userData.anim || o.userData.noMerge)) return;
-      const g = o.geometry;
-      if (!g || !g.attributes || !g.attributes.position) return;
-      before++;
-      const key = (o.material.uuid || o.material.id) + '|' + (o.castShadow ? 1 : 0) + (o.receiveShadow ? 1 : 0);
-      let b = buckets.get(key);
-      if (!b) { b = { mat: o.material, cast: o.castShadow, receive: o.receiveShadow, list: [] }; buckets.set(key, b); }
-      b.list.push(o);
-    });
-
-    let after = 0;
-    buckets.forEach(b => {
-      /* 属性不全（缺 normal/uv）的不动，避免合并后渲染异常 */
-      const list = b.list.filter(m => m.geometry.attributes.normal && m.geometry.attributes.uv && !m.geometry.morphAttributes.position);
-      const rest = b.list.length - list.length;
-      if (list.length < 2) { after += b.list.length; return; }
-
-      /* 保留索引：之前用 toNonIndexed() 合并，顶点共享被破坏、顶点数膨胀，
-       * 实测反而把 baseline 从 54fps 拖到 30fps。这里改成克隆后按索引偏移拼接。 */
-      const pos = [], nor = [], uvs = [], idx = [];
-      let vOff = 0;
-      for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const g = m.geometry.clone();
-        const mtx = new THREE.Matrix4().copy(m.matrixWorld).premultiply(inv);
-        g.applyMatrix4(mtx);                         /* 顶点/法线烘到 staticRoot 局部坐标 */
-        const P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv;
-        for (let k = 0, c = P.count; k < c; k++) {
-          pos.push(P.getX(k), P.getY(k), P.getZ(k));
-          nor.push(N.getX(k), N.getY(k), N.getZ(k));
-          uvs.push(U.getX(k), U.getY(k));
-        }
-        if (g.index) {
-          for (let k = 0, c = g.index.count; k < c; k++) idx.push(vOff + g.index.getX(k));
-        } else {
-          for (let k = 0, c = P.count; k < c; k++) idx.push(vOff + k);
-        }
-        vOff += P.count;
-        g.dispose();
-      }
-
-      const merged = new THREE.BufferGeometry();
-      merged.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      merged.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-      merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      merged.setIndex(vOff > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
-      merged.computeBoundingSphere();
-
-      const mesh = new THREE.Mesh(merged, b.mat);
-      mesh.castShadow = b.cast;
-      mesh.receiveShadow = b.receive;
-      mesh.name = 'merged_' + (b.mat.name || 'mat');
-      mesh.userData.merged = true;
-
-      for (const m of list) { if (m.parent) m.parent.remove(m); }
-      root.add(mesh);
-      after += 1 + rest;
-    });
-
-    return { before, after };
+    animCacheDirty = true;
+    pickTargetsDirty = true;
   }
 
   /* ---------- 深绿毛毡圆桌（半径 70） ---------- */
@@ -1202,9 +1261,11 @@ const V3D = (() => {
     staticRoot.add(roadRing);
   }
 
-  /* ---------- 40 格地砖（奶油色 + Canvas 纹理） ---------- */
+  /* ---------- 40 格地砖（奶油色 + Canvas 纹理，40 格共享同一 BoxGeometry） ---------- */
   function buildTiles() {
     const side = matStd('#e6dcc0', { rough: 0.9 });
+    const tileGeo = new THREE.BoxGeometry(2.94, 0.55, 2.94);
+    tileGeo.userData = { shared: true };
     for (let i = 0; i < BOARD.length; i++) {
       const { x, z } = worldOf(i);
       const cv = document.createElement('canvas');
@@ -1213,18 +1274,17 @@ const V3D = (() => {
       drawTileCanvas(ctx, i, null);
       const tex = canvasTexture(cv);
       const topMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88 });
-      topMat.color = new THREE.Color(0xffffff);
-      const box = new THREE.Mesh(new THREE.BoxGeometry(2.94, 0.55, 2.94),
-        [side, side, topMat, side, side, side]);
+      const box = new THREE.Mesh(tileGeo, [side, side, topMat, side, side, side]);
       box.position.set(x, TILE_TOP - 0.275, z);
       box.castShadow = box.receiveShadow = true;
       box.userData.tileIdx = i;
       staticRoot.add(box);
       tileMeshes[i] = box;
-      tileTops[i] = { canvas: cv, ctx, texture: tex, mat: topMat };
+      tileTops[i] = { canvas: cv, ctx, texture: tex, mat: topMat, lastKey: '' };
       buildings[i] = null;
       flags[i] = null;
     }
+    pickTargetsDirty = true;
   }
 
   function drawTileCanvas(ctx, i, ownerColor) {
@@ -1545,6 +1605,9 @@ const V3D = (() => {
     37: 'airport',    // 国际机场
   };
   let specialsTheme = null;   // 已建特建所属主题：同一页面切换主题重开时整组拆掉重建
+  function clearFlagFootprints() {
+    for (const k in _flagFp) delete _flagFp[k];
+  }
   function buildSpecials() {
     const theme = (window.__boardTheme === 'modern') ? 'modern' : 'classic';
     if (specialsTheme && specialsTheme !== theme) {
@@ -1553,7 +1616,7 @@ const V3D = (() => {
         if (g) { try { staticRoot.remove(g); disposeGroup(g); } catch (e) { /* ignore */ } }
         delete specials[k];
       });
-      fountainTile = -1;
+      clearFlagFootprints();
     }
     specialsTheme = theme;
     BOARD.forEach((t, i) => {
@@ -1562,8 +1625,6 @@ const V3D = (() => {
       const B = window.Building3D;
       try {
         let g = null;
-        /* 现代主题：Special3DModern[格号] 优先（中央车站 5 / 高铁虹桥站 15 / 轮渡码头 25 / 国际机场 37）；
-         * 电力 11 / 水厂 29 / 监狱 12 两套主题共用经典模型（用户指定不重做）。再回退 img2threejs 经典特建 → buildings3d 工厂 */
         if (theme === 'modern' && window.Special3DModern && typeof window.Special3DModern[i] === 'function') {
           try { g = window.Special3DModern[i](); } catch (e) { g = null; }
           if (g) g.userData.fromModern = true;
@@ -1577,16 +1638,16 @@ const V3D = (() => {
         g.position.set(x, TILE_TOP, z);
         g.rotation.y = sideRotY(i) + (SPECIAL_YAW[i] || 0);
         g.userData.tileIdx = i;
-        g.traverse(o => { if (o.isMesh && o.castShadow === undefined) o.castShadow = true; });
         staticRoot.add(g);
         specials[i] = g;
-        if (fk === 'fountain') fountainTile = i;
       } catch (e) { window.__errs && window.__errs.push('view3d special ' + i + ': ' + e.message); }
     });
+    animCacheDirty = true;
+    pickTargetsDirty = true;
     shadowDirty();
   }
 
-  /* ---------- 高亮环 / 幸运环 ---------- */
+  /* ---------- 高亮环 / 幸运环 / 抬升 3D 悬停与选格亮框 ---------- */
   function buildActiveRing() {
     activeRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.78, 0.07, 10, 36),
@@ -1611,6 +1672,37 @@ const V3D = (() => {
     luckyRing.visible = false;
     dynRoot.add(luckyRing);
   }
+  let _hlFrameGeo = null, _pickFrameMat = null;
+  function tileFrameGeo() {
+    if (_hlFrameGeo) return _hlFrameGeo;
+    /* 贴边抬升 3D 方框（四边窄带合批为 1 个共享 BufferGeometry）：满级建筑底座压住砖面时外框仍清晰可见 */
+    const o = 1.47, n = 1.35;
+    const pos = [
+      -o, 0, -o,  o, 0, -o,  n, 0, -n,  -o, 0, -o,  n, 0, -n, -n, 0, -n,
+       o, 0, -o,  o, 0,  o,  n, 0,  n,   o, 0, -o,  n, 0,  n,  n, 0, -n,
+       o, 0,  o, -o, 0,  o, -n, 0,  n,   o, 0,  o, -n, 0,  n,  n, 0,  n,
+      -o, 0,  o, -o, 0, -o, -n, 0, -n,  -o, 0,  o, -n, 0, -n, -n, 0,  n,
+    ];
+    _hlFrameGeo = new THREE.BufferGeometry();
+    _hlFrameGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    _hlFrameGeo.userData = { shared: true };
+    return _hlFrameGeo;
+  }
+  function buildHighlightFrames() {
+    hoverFrame = new THREE.Mesh(
+      tileFrameGeo(),
+      new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }));
+    hoverFrame.renderOrder = 6;
+    hoverFrame.visible = false;
+    dynRoot.add(hoverFrame);
+    if (!_pickFrameMat) {
+      _pickFrameMat = new THREE.MeshBasicMaterial({ color: 0xffd23c, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
+      _pickFrameMat.userData = { shared: true };
+    }
+    pickFramesGroup = new THREE.Group();
+    pickFramesGroup.visible = false;
+    dynRoot.add(pickFramesGroup);
+  }
 
   /* ================= 归属旗 / 地产建筑 同步 ================= */
   function charOfSafe(p) {
@@ -1623,21 +1715,53 @@ const V3D = (() => {
     } catch (e) { /* ignore */ }
     return '#ffffff';
   }
-  /* 归属旗避位用的建筑外包盒缓存（key = 格号:等级；建筑重建即换 key，无需失效） */
+  /* 归属旗避位用的建筑外包盒缓存（key = 格号:等级:主题；建筑重建即换 key） */
   const _flagFp = {};
   function flagFootprint(i) {
     const bld = buildings[i];
-    if (!bld) return null;
-    const lv = (typeof G !== 'undefined' && G.tiles && G.tiles[i]) ? (G.tiles[i].level | 0) : 0;
-    const key = i + ':' + lv;
+    if (!bld || !bld.group) return null;
+    const lv = bld.level | 0;
+    const key = i + ':' + lv + ':' + (window.__boardTheme || 'classic');
     if (_flagFp[key] !== undefined) return _flagFp[key];
     let out = null;
     try {
-      const box = new THREE.Box3().setFromObject(bld);
-      out = { minX: box.min.x, maxX: box.max.x, minZ: box.min.z, maxZ: box.max.z };
+      bld.group.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(bld.group);
+      if (isFinite(box.min.x) && isFinite(box.max.x)) {
+        out = { minX: box.min.x, maxX: box.max.x, minZ: box.min.z, maxZ: box.max.z };
+      }
     } catch (e) { out = null; }
     _flagFp[key] = out;
     return out;
+  }
+  let _flagShared = null;
+  function flagSharedAssets() {
+    if (_flagShared) return _flagShared;
+    const poleGeo = new THREE.CylinderGeometry(0.035, 0.05, 1.15, 8); poleGeo.userData = { shared: true };
+    const knobGeo = new THREE.SphereGeometry(0.055, 10, 8); knobGeo.userData = { shared: true };
+    const clothGeo = new THREE.BoxGeometry(0.56, 0.34, 0.03); clothGeo.userData = { shared: true };
+    const poleMat = matStd('#d8c9a3', { rough: 0.5 }); poleMat.userData = { shared: true };
+    const knobMat = matStd('#e8b64c', { rough: 0.3, metal: 0.8 }); knobMat.userData = { shared: true };
+    _flagShared = { poleGeo, knobGeo, clothGeo, poleMat, knobMat };
+    return _flagShared;
+  }
+  function computeFlagPos(i) {
+    const o = outwardOf(i), w = worldOf(i);
+    const lat = { x: o.z, z: -o.x };
+    let bestX = o.x * 1.02 + lat.x * 1.02, bestZ = o.z * 1.02 + lat.z * 1.02, bestD = -1;
+    const fp = flagFootprint(i);
+    for (const sx of [1, -1]) for (const sz of [1, -1]) for (const r of [1.02, 1.34]) {
+      const px = o.x * r * sx + lat.x * r * sz;
+      const pz = o.z * r * sx + lat.z * r * sz;
+      let d = 9;
+      if (fp) {
+        const dx = Math.max(fp.minX - (w.x + px), 0, (w.x + px) - fp.maxX);
+        const dz = Math.max(fp.minZ - (w.z + pz), 0, (w.z + pz) - fp.maxZ);
+        d = Math.hypot(dx, dz);
+      }
+      if (d > bestD) { bestD = d; bestX = px; bestZ = pz; }
+    }
+    return { x: w.x + bestX, z: w.z + bestZ };
   }
   function syncFlag(i, st) {
     if (st.owner == null) {
@@ -1645,59 +1769,50 @@ const V3D = (() => {
       return;
     }
     const color = playerColorOf(st.owner);
+    const curLv = (st.level | 0);
     if (!flags[i]) {
-      const o = outwardOf(i), w = worldOf(i);
-      const lat = { x: o.z, z: -o.x };
-      /* 旗杆避位（审计 P1：固定对角 1.02 在 11/22 格插进 lv4 大楼）：4 对角 × 2 半径候选，
-       * 选距本格建筑 footprint 最远者（二维点到矩形距离；建筑外包盒按 格号:等级 缓存） */
-      let bestX = o.x * 1.02 + lat.x * 1.02, bestZ = o.z * 1.02 + lat.z * 1.02, bestD = -1;
-      const fp = flagFootprint(i);
-      for (const sx of [1, -1]) for (const sz of [1, -1]) for (const r of [1.02, 1.34]) {
-        const px = o.x * r * sx + lat.x * r * sz;
-        const pz = o.z * r * sx + lat.z * r * sz;
-        let d = 9;
-        if (fp) {
-          const dx = Math.max(fp.minX - (w.x + px), 0, (w.x + px) - fp.maxX);
-          const dz = Math.max(fp.minZ - (w.z + pz), 0, (w.z + pz) - fp.maxZ);
-          d = Math.hypot(dx, dz);
-        }
-        if (d > bestD) { bestD = d; bestX = px; bestZ = pz; }
-      }
+      const S = flagSharedAssets();
+      const pos = computeFlagPos(i);
       const g = new THREE.Group();
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 1.15, 8),
-        matStd('#d8c9a3', { rough: 0.5 }));
+      const pole = new THREE.Mesh(S.poleGeo, S.poleMat);
       pole.position.y = 0.575;
       pole.castShadow = true;
       g.add(pole);
-      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8),
-        matStd('#e8b64c', { rough: 0.3, metal: 0.8 }));
+      const knob = new THREE.Mesh(S.knobGeo, S.knobMat);
       knob.position.y = 1.18;
       g.add(knob);
       const pivot = new THREE.Group();
       pivot.position.y = 1.0;
       const flagMat = matStd(color, { rough: 0.6, emissive: color, ei: 0.18 });
-      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 0.03), flagMat);
+      flagMat.userData = { owned: true };
+      const flag = new THREE.Mesh(S.clothGeo, flagMat);
       flag.position.x = 0.3;
       flag.castShadow = true;
       pivot.add(flag);
       g.add(pivot);
-      g.position.set(w.x + bestX, TILE_TOP, w.z + bestZ);
+      g.position.set(pos.x, TILE_TOP, pos.z);
       g.userData.tileIdx = i;
       dynRoot.add(g);
-      flags[i] = { group: g, pivot, owner: st.owner };
-    } else if (flags[i].owner !== st.owner) {
-      flags[i].owner = st.owner;
-      flags[i].pivot.children[0].material = matStd(color, { rough: 0.6, emissive: color, ei: 0.18 });
+      flags[i] = { group: g, pivot, owner: st.owner, level: curLv };
+    } else {
+      if (flags[i].owner !== st.owner) {
+        flags[i].owner = st.owner;
+        const cloth = flags[i].pivot.children[0];
+        if (cloth && cloth.material && cloth.material.userData && cloth.material.userData.owned) {
+          try { cloth.material.dispose(); } catch (e) { /* ignore */ }
+        }
+        const flagMat = matStd(color, { rough: 0.6, emissive: color, ei: 0.18 });
+        flagMat.userData = { owned: true };
+        if (cloth) cloth.material = flagMat;
+      }
+      if (flags[i].level !== curLv) {
+        flags[i].level = curLv;
+        const pos = computeFlagPos(i);
+        flags[i].group.position.set(pos.x, TILE_TOP, pos.z);
+      }
     }
   }
-  /* ---------- 静态合批（性能预算：22×lv4 精修建筑 ≈ 7,700 mesh → 每帧 1 万 draw call） ----------
-   * 精修地产每级 ≤350 个小 mesh，但同一文件内材质经 _matCache 共享（每栋约 40 种材质）。
-   * 引擎不驱动 dynRoot 的 userData.anim（主循环只 runAnims(staticRoot/fxRoot)），因此地产建筑
-   * 在游戏内本就是纯静态：把「同材质 + 同属性签名 + 同阴影/渲染序」的 Mesh 烘焙进一个 Mesh，
-   * draw call 与阴影 pass 同比例下降，三角形数与包围盒严格不变（smoke_perf_budget.js 断言）。
-   * 保守规则：跳过 Instanced/Skinned/多材质/morph/透明/不可见 mesh；负行列式（镜像）翻转绕序；
-   * 只在 dynRoot 地产建筑上使用（特建/角色带运行中动画，不合批）。?nomerge=1 可退回原始层级。 */
-  /* 多棋盘主题：?theme=modern 时地产消费 Props3DModern（现代写实组），默认经典组 */
+  /* ---------- 静态合批（保留索引缓冲避免顶点 3× 膨胀） ---------- */
   const BOARD_THEME = (typeof location !== 'undefined') ? (new URLSearchParams(location.search).get('theme') || 'classic') : 'classic';
   window.__boardTheme = BOARD_THEME;
   const MERGE_STATIC = !(typeof location !== 'undefined' &&
@@ -1730,57 +1845,81 @@ const V3D = (() => {
     let merged = 0, removed = 0;
     buckets.forEach(b => {
       if (b.items.length < 2) return;
-      /* 统计非索引化后的顶点总数 */
-      const srcs = b.items.map(o => {
-        const g = o.geometry;
-        const ng = g.index ? g.toNonIndexed() : g;
-        return { o, g: ng, own: ng !== g, n: ng.attributes.position.count };
-      });
-      const total = srcs.reduce((s, x) => s + x.n, 0);
-      const names = Object.keys(srcs[0].g.attributes);
-      const out = new THREE.BufferGeometry();
+      /* 保留索引缓冲拼接（不再调用 toNonIndexed 导致顶点数膨胀 ~3 倍） */
+      let totalV = 0, totalI = 0;
+      for (let i = 0; i < b.items.length; i++) {
+        const g = b.items[i].geometry;
+        totalV += g.attributes.position.count;
+        totalI += g.index ? g.index.count : g.attributes.position.count;
+      }
+      const names = Object.keys(b.items[0].geometry.attributes);
       const arrays = {};
-      names.forEach(k => { arrays[k] = new Float32Array(total * srcs[0].g.attributes[k].itemSize); });
-      let off = 0;
-      for (const s of srcs) {
-        _mRel.multiplyMatrices(_mInv, s.o.matrixWorld);
+      names.forEach(k => { arrays[k] = new Float32Array(totalV * b.items[0].geometry.attributes[k].itemSize); });
+      const idxArr = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
+      let vOff = 0, iOff = 0;
+      for (let ii = 0; ii < b.items.length; ii++) {
+        const o = b.items[ii], g = o.geometry;
+        const n = g.attributes.position.count;
+        _mRel.multiplyMatrices(_mInv, o.matrixWorld);
         _nrm.getNormalMatrix(_mRel);
         const flip = _mRel.determinant() < 0;
         for (const k of names) {
-          const a = s.g.attributes[k], isz = a.itemSize, dst = arrays[k];
-          const base = off * isz;
+          const a = g.attributes[k], isz = a.itemSize, dst = arrays[k], base = vOff * isz;
           if (k === 'position') {
-            for (let v = 0; v < s.n; v++) {
+            for (let v = 0; v < n; v++) {
               _v3.fromBufferAttribute(a, v).applyMatrix4(_mRel);
               dst[base + v * 3] = _v3.x; dst[base + v * 3 + 1] = _v3.y; dst[base + v * 3 + 2] = _v3.z;
             }
           } else if (k === 'normal') {
-            for (let v = 0; v < s.n; v++) {
+            for (let v = 0; v < n; v++) {
               _v3.fromBufferAttribute(a, v).applyMatrix3(_nrm).normalize();
               dst[base + v * 3] = _v3.x; dst[base + v * 3 + 1] = _v3.y; dst[base + v * 3 + 2] = _v3.z;
             }
           } else if (a.array instanceof Float32Array && !a.normalized) {
-            dst.set(a.array.subarray(0, s.n * isz), base);
+            dst.set(a.array.subarray(0, n * isz), base);
           } else {
-            for (let v = 0; v < s.n; v++) for (let c = 0; c < isz; c++) dst[base + v * isz + c] = a.getComponent(v, c);
-          }
-          if (flip) {
-            /* 镜像变换：交换每个三角形第 2/3 顶点，保持正面朝外 */
-            for (let tri = 0; tri + 2 < s.n; tri += 3) {
-              const i1 = base + (tri + 1) * isz, i2 = base + (tri + 2) * isz;
-              for (let c = 0; c < isz; c++) { const tmp = dst[i1 + c]; dst[i1 + c] = dst[i2 + c]; dst[i2 + c] = tmp; }
-            }
+            for (let v = 0; v < n; v++) for (let c = 0; c < isz; c++) dst[base + v * isz + c] = a.getComponent(v, c);
           }
         }
-        off += s.n;
-        if (s.own) s.g.dispose();
+        if (g.index) {
+          const srcIdx = g.index, ic = srcIdx.count;
+          if (flip) {
+            for (let t = 0; t + 2 < ic; t += 3) {
+              idxArr[iOff++] = vOff + srcIdx.getX(t);
+              idxArr[iOff++] = vOff + srcIdx.getX(t + 2);
+              idxArr[iOff++] = vOff + srcIdx.getX(t + 1);
+            }
+          } else {
+            for (let t = 0; t < ic; t++) idxArr[iOff++] = vOff + srcIdx.getX(t);
+          }
+        } else {
+          if (flip) {
+            for (let t = 0; t + 2 < n; t += 3) {
+              idxArr[iOff++] = vOff + t;
+              idxArr[iOff++] = vOff + t + 2;
+              idxArr[iOff++] = vOff + t + 1;
+            }
+          } else {
+            for (let t = 0; t < n; t++) idxArr[iOff++] = vOff + t;
+          }
+        }
+        vOff += n;
       }
-      names.forEach(k => out.setAttribute(k, new THREE.BufferAttribute(arrays[k], srcs[0].g.attributes[k].itemSize)));
+      const out = new THREE.BufferGeometry();
+      names.forEach(k => out.setAttribute(k, new THREE.BufferAttribute(arrays[k], b.items[0].geometry.attributes[k].itemSize)));
+      out.setIndex(new THREE.BufferAttribute(idxArr, 1));
+      out.computeBoundingSphere();
       const mesh = new THREE.Mesh(out, b.mat);
       mesh.castShadow = b.cast; mesh.receiveShadow = b.recv; mesh.renderOrder = b.ro;
       mesh.name = 'merged';
       root.add(mesh);
-      b.items.forEach(o => { if (o.parent) o.parent.remove(o); removed++; });
+      b.items.forEach(o => {
+        if (o.parent) o.parent.remove(o);
+        if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) {
+          try { o.geometry.dispose(); } catch (e) { /* ignore */ }
+        }
+        removed++;
+      });
       merged++;
     });
     root.userData.merged = { buckets: merged, removed };
@@ -1790,17 +1929,19 @@ const V3D = (() => {
   function syncBuilding(i, st, t) {
     const wantLevel = (t.type === 'prop' && st.owner != null && st.level > 0) ? Math.min(4, st.level) : 0;
     const curB = buildings[i];
-    if (curB && curB.level === wantLevel) return;
-    if (curB) { disposeGroup(curB.group); buildings[i] = null; }
+    if (curB && curB.level === wantLevel) {
+      if (curB.group) curB.group.visible = !animatingTiles.has(i);
+      return;
+    }
+    if (curB) { disposeGroup(curB.group); buildings[i] = null; pickTargetsDirty = true; }
     if (!wantLevel) { shadowDirty(); return; }
     const B = window.Building3D;
     if (!B || typeof B.property !== 'function') return;
     try {
-      /* img2threejs 个性化地产优先（Props3D[格号](level)），回退参数化工厂 */
       let g = null;
       if (window.__boardTheme === 'modern' && window.Props3DModern && typeof window.Props3DModern[i] === 'function') {
         try { g = window.Props3DModern[i](wantLevel); } catch (e) { g = null; }
-        if (g) g.userData.fromModern = true;   /* 主题接管标记（QA/预览用） */
+        if (g) g.userData.fromModern = true;
         if (g && !g.name) g.name = 'prop_' + i + '_modern_lv' + wantLevel;
       }
       if (!g && window.Props3D && typeof window.Props3D[i] === 'function') {
@@ -1813,46 +1954,64 @@ const V3D = (() => {
       g.position.set(x, TILE_TOP, z);
       g.rotation.y = sideRotY(i) + (SPECIAL_YAW[i] || 0);
       g.userData.tileIdx = i;
+      /* 若正在播放工地升级动画，新建的满级模型先保持隐藏，等 onDone 再揭幕（防与脚手架穿模） */
+      if (animatingTiles.has(i)) g.visible = false;
       dynRoot.add(g);
       buildings[i] = { group: g, level: wantLevel };
+      pickTargetsDirty = true;
     } catch (e) { window.__errs && window.__errs.push('view3d property ' + i + ': ' + e.message); }
     shadowDirty();
   }
   /* ---------- 升级工地动画对外接口 ----------
-   * hideTileBuilding：先把旧模型藏掉（否则会与工地动画同时出现，视觉打架）
-   * playBuildAnim：在格子原地播放 12s 工地演出，结束时才换成新等级模型。
-   * 全程不阻塞对局——调用后立即返回。 */
+   * hideTileBuilding：先把旧模型藏掉并刷新阴影（防旧影残留）
+   * playBuildAnim(i, level, onDone)：原地播 12s 工地演出，期间 animatingTiles 锁定建筑隐藏，
+   * 结束时显露新建筑并触发 onDone()（如播放升级弹跳 + 烟花）。 */
   function hideTileBuilding(i) {
     const b = buildings[i];
-    if (b && b.group) b.group.visible = false;
+    if (b && b.group) { b.group.visible = false; shadowDirty(); }
   }
-  function playBuildAnim(i, level) {
-    const st = (typeof G !== 'undefined' && G && G.tiles) ? G.tiles[i] : null;
-    if (!window.BuildAnim3D || !BuildAnim3D.isEnabled()) { updateTile(i); return false; }
+  function playBuildAnim(i, level, onDone) {
+    if (!window.BuildAnim3D || !BuildAnim3D.isEnabled()) {
+      updateTile(i);
+      if (typeof onDone === 'function') { try { onDone(); } catch (e) { /* ignore */ } }
+      return false;
+    }
     const t = BOARD[i];
-    if (!t || t.type !== 'prop') { updateTile(i); return false; }
+    if (!t || t.type !== 'prop') {
+      updateTile(i);
+      if (typeof onDone === 'function') { try { onDone(); } catch (e) { /* ignore */ } }
+      return false;
+    }
     const w = worldOf(i);
-    /* 目标楼高按等级：与 props3d 的高度规范对齐（lv1 0.8-1.2 / lv4 2.3-3.0） */
     const H = [1.05, 1.55, 2.10, 2.85][Math.max(0, Math.min(3, (level | 0) - 1))];
-    BuildAnim3D.play({
+    animatingTiles.add(i);
+    hideTileBuilding(i);
+    const inst = BuildAnim3D.play({
       tileIdx: i,
       x: w.x, y: TILE_TOP, z: w.z,
       rot: sideRotY(i) + (SPECIAL_YAW[i] || 0),
       targetHeight: H,
       onDone: () => {
+        animatingTiles.delete(i);
         try {
           updateTile(i);
-          /* 重建后强制可见：hideTileBuilding 曾把它设成 false，某些路径（残留引用）会带着 false 重建 */
           const b = buildings[i];
           if (b && b.group) b.group.visible = true;
+          shadowDirty();
+          if (typeof onDone === 'function') onDone();
         } catch (e) { window.__errs && window.__errs.push('playBuildAnim onDone: ' + (e && e.message)); }
       }
     });
+    if (!inst) {
+      animatingTiles.delete(i);
+      updateTile(i);
+      if (typeof onDone === 'function') { try { onDone(); } catch (e) { /* ignore */ } }
+      return false;
+    }
     return true;
   }
 
-  /* 点击回看：拥有者点自己的地产可重播建造过程（不扣钱、不改等级）。
-   * 与升级共用同一套接口，播完自动恢复当前等级模型。 */
+  /* 点击回看：拥有者点自己的地产可重播建造过程（不扣钱、不改等级）。 */
   function replayBuildAnim(i) {
     const st = (typeof G !== 'undefined' && G && G.tiles) ? G.tiles[i] : null;
     const t = BOARD[i];
@@ -1877,12 +2036,15 @@ const V3D = (() => {
     const st = G.tiles[i], t = BOARD[i];
     if (!st || !t) return;
     const top = tileTops[i];
-    if (top) {
-      drawTileCanvas(top.ctx, i, st.owner != null ? playerColorOf(st.owner) : null);
+    const ownerColor = st.owner != null ? playerColorOf(st.owner) : '';
+    if (top && top.lastKey !== ownerColor) {
+      top.lastKey = ownerColor;
+      drawTileCanvas(top.ctx, i, ownerColor || null);
       top.texture.needsUpdate = true;
     }
-    syncFlag(i, st);
+    /* 先建/升级建筑，再放归属旗，保证 flagFootprint 读取到最新等级建筑的包围盒 */
     syncBuilding(i, st, t);
+    syncFlag(i, st);
     syncLucky();
   }
   function updateTileAll() {
@@ -1967,35 +2129,62 @@ const V3D = (() => {
     g.userData.parts = { head, torso, armL, armR, legL, legR };
     return g;
   }
+  let _shadowProxyGeo = null, _shadowProxyMat = null;
+  function attachLiteShadowProxy(group) {
+    if (!isLiteTier()) return;
+    if (!_shadowProxyGeo) {
+      _shadowProxyGeo = new THREE.CircleGeometry(0.48, 16);
+      _shadowProxyGeo.userData = { shared: true };
+    }
+    if (!_shadowProxyMat) {
+      _shadowProxyMat = new THREE.MeshBasicMaterial({ color: 0x090806, transparent: true, opacity: 0.38, depthWrite: false });
+      _shadowProxyMat.userData = { shared: true };
+    }
+    const blob = new THREE.Mesh(_shadowProxyGeo, _shadowProxyMat);
+    blob.rotation.x = -Math.PI / 2;
+    blob.position.y = 0.025;
+    group.add(blob);
+  }
   function buildTokens() {
     tokens.forEach(rig => disposeRig(rig));
     tokens.clear();
     if (typeof G === 'undefined' || !G.players) return;
+    const useLegacy = (typeof location !== 'undefined' &&
+      new URLSearchParams(location.search).get('legacychar') === '1');
+    const B = window.Building3D;
     for (const p of G.players) {
       const c = charOfSafe(p);
+      const wantGlb = GLB_CHAR && !useLegacy && GLB_CHARS.indexOf(p.charId) >= 0;
       let model = null;
       let privateAssets = false;
-      const B = window.Building3D;
-      /* 精细角色优先（img2threejs 管线产物 Char3D），?legacychar=1 回退程序化角色 */
-      const useLegacy = (typeof location !== 'undefined' &&
-        new URLSearchParams(location.search).get('legacychar') === '1');
-      if (!useLegacy) {
-        try {
-          const C3 = window.Char3D;
-          if (C3 && typeof C3[p.charId] === 'function') { model = C3[p.charId](); privateAssets = !!model; }
-        } catch (e) { model = null; privateAssets = false; }
+      let isGlb = false;
+
+      if (wantGlb && glbCharCache.has(p.charId)) {
+        model = glbCharCache.get(p.charId).clone(true);
+        isGlb = true;
+      } else {
+        if (!useLegacy) {
+          try {
+            const C3 = window.Char3D;
+            if (C3 && typeof C3[p.charId] === 'function') { model = C3[p.charId](); privateAssets = !!model; }
+          } catch (e) { model = null; privateAssets = false; }
+        }
+        if (!model) {
+          try {
+            if (B && B.characters && typeof B.characters[p.charId] === 'function') model = B.characters[p.charId]();
+          } catch (e) { model = null; }
+        }
+        if (!model) model = fallbackCharacter(c ? c.color : '#cccccc');
       }
-      if (!model) {
-        try {
-          if (B && B.characters && typeof B.characters[p.charId] === 'function') model = B.characters[p.charId]();
-        } catch (e) { model = null; }
-      }
-      if (!model) model = fallbackCharacter(c ? c.color : '#cccccc');
+
       const group = new THREE.Group();
-      group.userData.playerIdx = p.idx;   /* 模块E 测试钩子：场景内反查角色 rig */
-      model.scale.setScalar(CHAR_SCALE);
-      model.traverse(o => { if (o.isMesh) o.castShadow = true; });
+      group.userData.playerIdx = p.idx;
+      if (!isGlb) {
+        model.scale.setScalar(CHAR_SCALE);
+        model.traverse(o => { if (o.isMesh) o.castShadow = !isLiteTier(); });
+      }
       group.add(model);
+      attachLiteShadowProxy(group);
       /* 玩家色底环 */
       const ring = new THREE.Mesh(
         new THREE.TorusGeometry(0.52, 0.07, 10, 28),
@@ -2006,38 +2195,45 @@ const V3D = (() => {
       const nameSp = makeNameSprite(c ? c.name : '?', c ? c.color : '#fff');
       nameSp.position.y = 2.75;
       group.add(nameSp);
-      /* 同格多人沿环线切向排开：与 moveToken 用同一套算法。
-       * 原来硬编码 (0,1) 会让同格角色全叠在一点，low-poly 时不明显，换高模后直接叠成"缝合怪"。 */
       const sameNow = ((typeof G !== 'undefined' && G && G.players) ? G.players : []).filter(q => q.alive && q.pos === p.pos);
       const kNow = Math.max(0, sameNow.indexOf(p));
       const stand = standOf(p.pos, kNow, Math.max(1, sameNow.length));
       group.position.set(stand.x, ROAD_TOP_Y, stand.z);
+      group.rotation.y = stand.rot;
       tokenRoot.add(group);
-      const parts = (model.userData && model.userData.parts) || null;
-      tokens.set(p.idx, {
-        group, model, parts, privateAssets,
+      const parts = (!isGlb && model.userData && model.userData.parts) || null;
+      const rig = {
+        group, model, parts, privateAssets, glb: isGlb,
+        basePos: isGlb ? model.position.clone() : null,
+        baseRot: isGlb ? model.rotation.clone() : null,
         mode: 'idle', phase: Math.random() * 6, targetRotY: stand.rot,
         panic: false, ride: null, dead: false,
-      });
-      /* GLB 通道：异步到位后原地换模型，色环 / 名字牌 / 站位不动 */
-      if (GLB_CHAR && GLB_CHARS.indexOf(p.charId) >= 0) {
+      };
+      tokens.set(p.idx, rig);
+
+      /* GLB 通道：异步到位后释放旧 Char3D 占位并原地切换，避免显存泄漏与新旧对局串位 */
+      if (wantGlb && !isGlb) {
         const seat = p.idx;
         loadGlbChar(p.charId, glb => {
-          const rig = tokens.get(seat);
-          if (!glb || !rig) return;
-          rig.group.remove(rig.model);
-          const inst = glb.clone(true);   // 共享 geometry/material，只克隆节点
+          if (!glb || tokens.get(seat) !== rig || rig.dead) return;
+          const oldModel = rig.model;
+          const wasPrivate = rig.privateAssets;
+          rig.group.remove(oldModel);
+          if (wasPrivate) disposeDeep(oldModel); else disposeGroup(oldModel);
+          const inst = glb.clone(true);
           rig.group.add(inst);
           rig.model = inst;
-          rig.parts = null;               // 无骨骼契约 → 交给 GLB 程序化步态分支
+          rig.parts = null;
+          rig.privateAssets = false;
           rig.glb = true;
-          /* 记录基线姿态：程序化步态在基线上叠加 bob/sway/lean，避免覆盖落地校正 */
           rig.basePos = inst.position.clone();
           rig.baseRot = inst.rotation.clone();
+          animCacheDirty = true;
           shadowDirty();
         });
       }
     }
+    animCacheDirty = true;
     shadowDirty();
   }
 
@@ -2128,10 +2324,10 @@ const V3D = (() => {
     if (!animate) {
       rig.group.position.set(st.x, baseYOf(rig), st.z);
       rig.targetRotY = Math.abs(dx) + Math.abs(dz) > 0.01 ? Math.atan2(dx, dz) : st.rot;
+      rig.group.rotation.y = rig.targetRotY;
       return;
     }
     rig.mode = 'walk';
-    lastMoveT = performance.now();
     followIdx = p.idx;
     if (Math.abs(dx) + Math.abs(dz) > 0.01) {
       let d = Math.atan2(dx, dz) - rig.targetRotY;
@@ -2293,6 +2489,7 @@ const V3D = (() => {
         g.add(tag);
       } catch (e) { /* 提示语失败不影响押送 */ }
     }
+    animCacheDirty = true;
     shadowDirty();
   }
   function rideEnd(p) {
@@ -2303,6 +2500,7 @@ const V3D = (() => {
     rig.ride = null;
     rig.panic = false;
     rig.group.position.y = ROAD_TOP_Y;
+    animCacheDirty = true;
     shadowDirty();
   }
   /* ---------- token 显隐（羁押入狱 / 出狱 / 押送途中只展示交通工具） ----------
@@ -2391,7 +2589,9 @@ const V3D = (() => {
 
     /* ③ 落地弹跳 1：高度 0.5，弱旋转延续 */
     sfxTick();
-    const b1To = V(p1.x + (Math.random() - 0.5) * 0.5, p1.y, p1.z + (Math.random() - 0.5) * 0.4);
+    const clampFeltX = x => Math.max(2.6, Math.min(7.8, x));
+    const clampFeltZ = z => Math.max(3.8, Math.min(8.4, z));
+    const b1To = V(clampFeltX(p1.x + (Math.random() - 0.5) * 0.5), p1.y, clampFeltZ(p1.z + (Math.random() - 0.5) * 0.4));
     const spinB1 = segSpin(Math.PI * 1.1, Math.PI * 0.6);
     await tween(0.17 / SP, k => {
       spinB1(k);
@@ -2402,7 +2602,7 @@ const V3D = (() => {
 
     /* ④ 落地弹跳 2：高度 0.25 */
     sfxTick();
-    const b2To = V(b1To.x + (b1To.x - p1.x) * 0.35, p1.y, b1To.z + (b1To.z - p1.z) * 0.35);
+    const b2To = V(clampFeltX(b1To.x + (b1To.x - p1.x) * 0.35), p1.y, clampFeltZ(b1To.z + (b1To.z - p1.z) * 0.35));
     const spinB2 = segSpin(Math.PI * 0.55, Math.PI * 0.3);
     await tween(0.11 / SP, k => {
       spinB2(k);
@@ -2411,17 +2611,18 @@ const V3D = (() => {
       shadowTick();
     });
 
-    /* ⑤ 定格：最后一段 slerp 精确收敛到 q1（点数面朝上），随后 copy 兜底浮点误差 */
+    /* ⑤ 定格：沿最后一次弹跳惯性微滑停稳（不再倒滑回 p1），精确收敛到 q1 */
     sfxTick();
+    const settleTo = V(clampFeltX(b2To.x + (b2To.x - b1To.x) * 0.22), p1.y, clampFeltZ(b2To.z + (b2To.z - b1To.z) * 0.22));
     const q2 = dice.quaternion.clone();
     await tween(0.07 / SP, k => {
       const e = easeInOut(k);
       dice.quaternion.slerpQuaternions(q2, q1, e);
-      dice.position.lerpVectors(b2To, p1, e);
+      dice.position.lerpVectors(b2To, settleTo, e);
       shadowTick();
     });
     dice.quaternion.copy(q1);
-    dice.position.copy(p1);
+    dice.position.copy(settleTo);
     diceRolling = false;
 
     /* ⑥ 结果停留 ≥0.9/spd：金色呼吸高亮保持醒目，停留结束才 resolve（角色才开始移动） */
@@ -2448,9 +2649,32 @@ const V3D = (() => {
       if (typeof controls.syncFromCamera === 'function') controls.syncFromCamera();
     }
   }
+  function cancelActiveCamTween() {
+    if (!activeCamTween) return;
+    const prev = activeCamTween;
+    activeCamTween = null;
+    const idx = anims.indexOf(prev);
+    if (idx >= 0) anims.splice(idx, 1);
+    unlockControls();
+    if (prev.res) { try { prev.res(); } catch (e) { /* ignore */ } }
+  }
   function camT(dur, cb) {
+    cancelActiveCamTween();
     lockControls();
-    return tween(dur, cb).then(unlockControls);
+    return new Promise(res => {
+      const entry = {
+        t: 0, dur: Math.max(0.01, dur), cb,
+        res: () => {
+          if (activeCamTween === entry) {
+            activeCamTween = null;
+            unlockControls();
+          }
+          res();
+        }
+      };
+      activeCamTween = entry;
+      anims.push(entry);
+    });
   }
   function focusOn(pos3, dist, dur) {
     if (!controls) return Promise.resolve();
@@ -2458,10 +2682,13 @@ const V3D = (() => {
     const t0 = controls.target.clone();
     const p0 = camera.position.clone();
     const t1 = new THREE.Vector3(pos3.x, pos3.y != null ? pos3.y : 1.4, pos3.z);
-    const dir = p0.clone().sub(t0);
-    if (dir.lengthSq() < 0.001) dir.set(0, 0.8, 1);
-    dir.normalize();
-    const p1 = t1.clone().add(dir.multiplyScalar(dist)).add(new THREE.Vector3(0, dist * 0.72, 0));
+    /* 按当前水平方位角 + 固定 ~47° 俯角计算目标机位，避免叠加双倍 Y 变成近乎垂直俯拍 */
+    const horiz = new THREE.Vector3(p0.x - t0.x, 0, p0.z - t0.z);
+    if (horiz.lengthSq() < 0.001) horiz.set(0, 0, 1);
+    horiz.normalize();
+    const p1 = t1.clone()
+      .addScaledVector(horiz, dist * 0.68)
+      .add(new THREE.Vector3(0, dist * 0.73, 0));
     return camT(dur, k => {
       const e = easeInOut(k);
       controls.target.lerpVectors(t0, t1, e);
@@ -2508,7 +2735,6 @@ const V3D = (() => {
     if (activeRing) activeRing.visible = idx >= 0 && tokens.has(idx);
   }
   function setPhase(phase, player) {
-    curPhase = phase || '';
     /* 跟随视角只跟本地玩家自选角色：他人/AI 行动时镜头不切换（停在自选角色处） */
     if (player && player.idx != null && !player.ai &&
         !(typeof NET !== 'undefined' && NET && NET.active && NET.isRemoteSeat(player.idx))) {
@@ -2530,11 +2756,27 @@ const V3D = (() => {
     flashList.push({ mat: top.mat, t: 0, dur, color: new THREE.Color(color), peak: peak || 0.6 });
   }
   function flashTile(i) { addFlash(i, 0xfff6d8, 0.7, 0.55); }
-  /* 选格模式高亮（路障/拆迁令）：2D 格子在 v3d 下不可见，此前玩家看不到哪些格子可选 */
+  /* 选格模式高亮（路障/拆迁令）：地砖发光 + 抬升 3D 金色外框（满级楼上依然清晰可见） */
   let pickSet = null;
   function setPickable(list) {
     if (pickSet) pickSet.forEach(i => { const t = tileTops[i]; if (t && !flashList.some(f => f.mat === t.mat)) { t.mat.emissive.setScalar(0); t.mat.emissiveIntensity = 1; } });
     pickSet = (Array.isArray(list) && list.length) ? new Set(list) : null;
+    if (pickFramesGroup) {
+      while (pickFramesGroup.children.length) pickFramesGroup.remove(pickFramesGroup.children[0]);
+      if (pickSet && _pickFrameMat) {
+        const geo = tileFrameGeo();
+        pickSet.forEach(i => {
+          const w = worldOf(i);
+          const fm = new THREE.Mesh(geo, _pickFrameMat);
+          fm.position.set(w.x, TILE_TOP + 0.085, w.z);
+          fm.renderOrder = 5;
+          pickFramesGroup.add(fm);
+        });
+        pickFramesGroup.visible = true;
+      } else {
+        pickFramesGroup.visible = false;
+      }
+    }
   }
   function tileFx(i, kind) {
     if (!ready) return;
@@ -2694,35 +2936,28 @@ const V3D = (() => {
   }
 
   /* ================= 投影 ================= */
-  /* ---------- 舞台坐标换算（历史：曾用 body.force-land 把 body 转 90° 伪装横屏；现已改为竖屏门禁，
-   * 该类不再出现，stageRotated() 恒为 false，两条路径退化为原生坐标。
-   * 保留函数是为了不打断 toStage / elStageRect / ndcOf 的既有调用链，行为等价于恒等映射。 */
-  function stageRotated() {
-    try { return document.body.classList.contains('force-land'); } catch (e) { return false; }
-  }
-  function toStage(vx, vy) {
-    return stageRotated() ? { x: vy, y: (window.innerWidth || 0) - vx } : { x: vx, y: vy };
-  }
+  function toStage(vx, vy) { return { x: vx, y: vy }; }
   function elStageRect(el) {
     const r = el.getBoundingClientRect();
-    if (!stageRotated()) return { left: r.left, top: r.top, width: r.width, height: r.height };
-    const tl = toStage(r.right, r.top);
-    return { left: tl.x, top: tl.y, width: el.clientWidth || r.height, height: el.clientHeight || r.width };
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
   }
-  function ndcOf(el, clientX, clientY) {
+  const _ndc = new THREE.Vector2();
+  const _touchNdc = new THREE.Vector2();
+  const _raycaster = new THREE.Raycaster();
+  function ndcOf(el, clientX, clientY, out) {
     const sr = elStageRect(el);
-    const p = toStage(clientX, clientY);
-    return new THREE.Vector2(((p.x - sr.left) / sr.width) * 2 - 1, -((p.y - sr.top) / sr.height) * 2 + 1);
+    const dst = out || _ndc;
+    dst.set(((clientX - sr.left) / Math.max(1, sr.width)) * 2 - 1, -((clientY - sr.top) / Math.max(1, sr.height)) * 2 + 1);
+    return dst;
   }
   function project(x, y, z) {
     if (!camera || !renderer) return null;
-    const v = new THREE.Vector3(x, y, z);
-    v.project(camera);
+    _projV.set(x, y, z).project(camera);
     const sr = elStageRect(renderer.domElement);
     return {
-      x: sr.left + (v.x * 0.5 + 0.5) * sr.width,
-      y: sr.top + (-v.y * 0.5 + 0.5) * sr.height,
-      behind: v.z > 1,
+      x: sr.left + (_projV.x * 0.5 + 0.5) * sr.width,
+      y: sr.top + (-_projV.y * 0.5 + 0.5) * sr.height,
+      behind: _projV.z > 1,
     };
   }
   function tokenScreenPos(p) {
@@ -2735,21 +2970,17 @@ const V3D = (() => {
     return project(w.x, TILE_TOP + 1.1, w.z);
   }
 
-  /* ---------- 中央 DOM HUD 对位（#board-center 投影到 3D 中央区） ---------- */
+  /* ---------- 中央 DOM HUD 对位（兼容外部查询接口） ---------- */
   function centerOverlayRect() {
-    const cs = [new THREE.Vector3(-16.6, TILE_TOP, -10.6), new THREE.Vector3(16.6, TILE_TOP, -10.6),
-      new THREE.Vector3(16.6, TILE_TOP, 10.6), new THREE.Vector3(-16.6, TILE_TOP, 10.6)];
+    const pts = [[-16.6, TILE_TOP, -10.6], [16.6, TILE_TOP, -10.6], [16.6, TILE_TOP, 10.6], [-16.6, TILE_TOP, 10.6]];
     let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
-    for (const v of cs) {
-      const p = project(v.x, v.y, v.z);
+    for (let k = 0; k < pts.length; k++) {
+      const p = project(pts[k][0], pts[k][1], pts[k][2]);
       if (!p) return null;
       minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
       minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
     }
     return { left: minX, top: minY, width: maxX - minX, height: maxY - minY };
-  }
-  function updateCenterOverlay() {
-    /* v3d 模式下 #board-center 由 CSS 定为全屏 HUD 容器（见 injectCss），无需逐帧投影 */
   }
   function prepareCenterDom() {
     const el = document.getElementById('board-center');
@@ -2762,9 +2993,10 @@ const V3D = (() => {
       camBtn = document.createElement('button');
       camBtn.className = 'v3d-cam-btn';
       camBtn.textContent = '🎥 全局视角';
+      camBtn.title = '切换视角（快捷键 V）';
       camBtn.addEventListener('click', e => {
         e.stopPropagation();
-        setCamMode(camMode === 'global' ? 'follow' : 'global');
+        toggleCam();
       });
       host.appendChild(camBtn);
     }
@@ -2778,40 +3010,35 @@ const V3D = (() => {
       'body.v3d-on #board::before{display:none!important}' +
       'body.v3d-on #board .tile{visibility:hidden!important}' +
       'body.v3d-on #table-decor,body.v3d-on #tokens,body.v3d-on #blocks{display:none!important}' +
-      /* 中央区：3D 场景已有 logo/金币/牌堆，DOM 只保留功能 HUD（新闻/浮层/状态/掷骰）。
-       * 桌面：#board-center 仍是 #board 网格的中央区子项（grid-area 2/2/9/13），HUD 落在中央毡面——用户验收过的布局，保持。
-       * #dice-wrap（2D CSS 骰子）保留显示：与 3D 骰子并行摇→定格，保证点数在 HUD 可读 */
-      'body.v3d-on #board-center{left:0!important;top:0!important;width:100%!important;height:100%!important;background:none!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:flex-start!important;gap:10px!important;padding:14px 0 22px!important;pointer-events:none!important}' +
+      'body.v3d-on #board-center{left:0!important;top:0!important;width:100%!important;height:100%!important;background:none!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:flex-start!important;gap:10px!important;padding:14px 0 calc(22px + var(--sa-b, 0px))!important;pointer-events:none!important}' +
       'body.v3d-on #board-center .ribbon-band,body.v3d-on #board-center .bc-brand,body.v3d-on #board-center .bc-decks{display:none!important}' +
-      /* 2D CSS 骰子仅在跟随视角显示（全局视角用桌面 3D 骰子） */
       'body.v3d-on:not(.v3d-follow) #board-center #dice-wrap{display:none!important}' +
       'body.v3d-on #board-center #toasts{position:static!important;left:auto!important;bottom:auto!important;transform:none!important;margin:6px 0 0!important;max-width:70%!important}' +
       'body.v3d-on #board-center .bc-action{background:none!important;box-shadow:none!important;border:none!important;pointer-events:auto!important;align-items:center!important;margin-top:auto!important}' +
       'body.v3d-on #btn-roll{pointer-events:auto}' +
       'body.v3d-on #board-wrap{overflow:hidden}' +
-      /* 矮舞台（手机横屏 / 强制横屏，html.stage-short）：中央区只有 ~680×220，一摞 HUD 会压在棋盘正中并把掷骰按钮挤出下边被裁。
-       * 让 #board-center 脱离网格区（grid-area:auto —— 规范里带网格定位的绝对定位子项以网格区为包含块，inset:0 也只铺到中央区）
-       * 真正铺满画布；状态匾额挪到画布顶部居中（.bc-action 置 static，否则它的 position:relative 会把匾额吸在底部）；
-       * 底部只留「骰子 + 掷骰」一行并排，不再挡住跟随视角里的角色；视角按钮同步收小 */
       'html.stage-short body.v3d-on #board-center{grid-area:auto!important;position:absolute!important;inset:0!important;margin:0!important;padding:8px 0 calc(8px + var(--sa-b, 0px))!important}' +
       'html.stage-short body.v3d-on #board-center .bc-action{position:static!important;flex-direction:row!important;align-items:center!important;gap:14px!important;margin-bottom:2px!important;padding-bottom:0!important}' +
       'html.stage-short body.v3d-on #board-center #center-status{position:absolute!important;top:6px!important;left:50%!important;transform:translateX(-50%)!important;margin:0!important;max-width:min(62%,520px)!important}' +
-      'html.stage-short .v3d-cam-btn{top:8px;right:10px;padding:6px 10px;font-size:12px}' +
-      '.v3d-cam-btn{position:absolute;top:14px;right:14px;z-index:40;pointer-events:auto;padding:8px 14px;border-radius:10px;border:1px solid rgba(240,180,41,.55);background:linear-gradient(180deg,rgba(10,40,26,.92),rgba(6,26,16,.92));color:#ffe9a8;font:700 13px "Microsoft YaHei",sans-serif;letter-spacing:1px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}' +
+      'html.stage-short .v3d-cam-btn{top:8px;right:calc(10px + var(--sa-r, 0px));padding:6px 10px;font-size:12px}' +
+      '.v3d-cam-btn{position:absolute;top:14px;right:calc(14px + var(--sa-r, 0px));z-index:40;pointer-events:auto;padding:8px 14px;border-radius:10px;border:1px solid rgba(240,180,41,.55);background:linear-gradient(180deg,rgba(10,40,26,.92),rgba(6,26,16,.92));color:#ffe9a8;font:700 13px "Microsoft YaHei",sans-serif;letter-spacing:1px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}' +
       '.v3d-cam-btn:hover{border-color:#f0b429;background:linear-gradient(180deg,rgba(24,66,42,.95),rgba(10,36,22,.95))}';
     document.head.appendChild(st);
   }
 
-  /* ================= 拾取（Raycaster → 地契弹窗 / 选格） =================
-   * 点按与拖拽区分（移动端 M1）：
-   *   鼠标：位移 ≤6px = 点选（原行为不变）
-   *   触控：短按（<300ms 且位移 <10px）= 点选格子；拖动/长按/多指 = 转镜头（不触发选格）
-   * 触控 pointermove 不做 hover raycast（移动端 move 即拖拽，raycast 纯浪费） */
+  /* ================= 拾取（白名单定向 Raycaster，完全跳过书房 629 mesh + 821 书脊） ================= */
+  function rebuildPickTargets() {
+    pickTargets.length = 0;
+    for (let i = 0; i < tileMeshes.length; i++) if (tileMeshes[i]) pickTargets.push(tileMeshes[i]);
+    for (const k in specials) if (specials[k]) pickTargets.push(specials[k]);
+    for (let i = 0; i < buildings.length; i++) if (buildings[i] && buildings[i].group) pickTargets.push(buildings[i].group);
+    pickTargetsDirty = false;
+  }
   function bindPointer(el) {
     const TAP_MS = 300, MOVE_MOUSE = 6, MOVE_TOUCH = 10;
-    let down = null;              // {x, y, t, ts, touch, id}
-    const touchIds = new Set();   // 本次触控会话中按下的触点（含落在 HUD 浮层上的后续手指）
-    let touchMulti = false;       // 出现过多指 → 整个会话禁点选
+    let down = null;
+    const touchIds = new Set();
+    let touchMulti = false;
     const evTs = e => (typeof e.timeStamp === 'number' && e.timeStamp > 0) ? e.timeStamp : null;
     el.addEventListener('pointerdown', e => {
       const isTouch = e.pointerType === 'touch';
@@ -2819,28 +3046,24 @@ const V3D = (() => {
         touchIds.add(e.pointerId);
         if (touchIds.size > 1) touchMulti = true;
       }
-      /* t=处理时刻兜底；ts=输入时刻（event.timeStamp）——主线程卡顿时短按不会被误判为长按 */
       const sp = toStage(e.clientX, e.clientY);
       down = { x: sp.x, y: sp.y, t: performance.now(), ts: evTs(e), touch: isTouch, id: e.pointerId };
-      /* 用户接管相机：从当前机位续接球坐标（follow 模式借此暂停跟随驱动且不弹回预设位） */
       beginUserOrbit();
     });
-    /* 第二根手指落在 HUD 浮层上时 canvas 收不到 pointerdown：在 window 层记为多指（本会话禁点选） */
     window.addEventListener('pointerdown', e => {
       if (e.pointerType !== 'touch' || !down || !down.touch || e.pointerId === down.id) return;
       touchIds.add(e.pointerId);
       touchMulti = true;
     });
-    /* 拖拽中持续刷新"最后操作"计时（按住不动也不会被 4s 回归打断） */
-    window.addEventListener('pointermove', e => {
+    window.addEventListener('pointermove', () => {
       if (down) markUserOrbit();
     });
     window.addEventListener('pointerup', e => {
       const wasTouch = e.pointerType === 'touch';
       if (wasTouch) touchIds.delete(e.pointerId);
       const multiNow = touchMulti;
-      if (wasTouch && touchIds.size === 0) touchMulti = false;   // 触控会话结束 → 复位多指标记
-      if (!down || e.pointerId !== down.id) return;   // 非按下触点的弹起（多指）不参与判定
+      if (wasTouch && touchIds.size === 0) touchMulti = false;
+      if (!down || e.pointerId !== down.id) return;
       const d = down;
       down = null;
       markUserOrbit();
@@ -2863,13 +3086,12 @@ const V3D = (() => {
       }
       if (down && e.pointerId === down.id) down = null;
     });
-    /* 滚轮缩放：两种模式即刻生效；follow 模式下从跟随驱动接管（否则 des.r 无帧驱动消费） */
     el.addEventListener('wheel', () => {
       if (camMode === 'follow') beginUserOrbit();
       else markUserOrbit();
     }, { passive: true });
     el.addEventListener('pointermove', e => {
-      if (e.pointerType === 'touch') return;   // 触控端跳过 hover raycast（性能）
+      if (e.pointerType === 'touch') return;
       const now = performance.now();
       if (now - lastHoverCast < 60) return;
       lastHoverCast = now;
@@ -2880,14 +3102,12 @@ const V3D = (() => {
   }
   function castTile(ndc) {
     if (!camera || !scene) return -1;
-    const rc = new THREE.Raycaster();
-    rc.setFromCamera(ndc, camera);
-    const roots = [];
-    if (dynRoot) roots.push(dynRoot);
-    if (staticRoot) roots.push(staticRoot);
-    const hits = rc.intersectObjects(roots, true);
-    for (const h of hits) {
-      let o = h.object;
+    if (pickTargetsDirty) rebuildPickTargets();
+    if (!pickTargets.length) return -1;
+    _raycaster.setFromCamera(ndc, camera);
+    const hits = _raycaster.intersectObjects(pickTargets, true);
+    for (let hi = 0; hi < hits.length; hi++) {
+      let o = hits[hi].object;
       while (o) {
         if (o.userData && o.userData.tileIdx != null) return o.userData.tileIdx;
         o = o.parent;
@@ -2895,8 +3115,6 @@ const V3D = (() => {
     }
     return -1;
   }
-  /* 触控点按容差：指尖遮挡大、格子在手机屏上投影小——中心射线 miss 时在 ±18px 十字 + 对角补 8 条射线，
-   * 按“离手指近→远”的顺序取首个命中格（仅点按时执行，不在 move 中触发） */
   const TOUCH_PICK_R = 18;
   const TOUCH_PICK_OFFS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71]];
   function castTileTouch(ndc) {
@@ -2905,8 +3123,11 @@ const V3D = (() => {
     const sr = elStageRect(renderer.domElement);
     if (!sr || sr.width < 1 || sr.height < 1) return -1;
     const dx = TOUCH_PICK_R / sr.width * 2, dy = TOUCH_PICK_R / sr.height * 2;
-    for (const o of TOUCH_PICK_OFFS) {
-      i = castTile(new THREE.Vector2(ndc.x + o[0] * dx, ndc.y - o[1] * dy));
+    const bx = ndc.x, by = ndc.y;
+    for (let k = 0; k < TOUCH_PICK_OFFS.length; k++) {
+      const o = TOUCH_PICK_OFFS[k];
+      _touchNdc.set(bx + o[0] * dx, by - o[1] * dy);
+      i = castTile(_touchNdc);
       if (i >= 0) return i;
     }
     return -1;
@@ -2915,7 +3136,6 @@ const V3D = (() => {
     const i = touchTap ? castTileTouch(ndc) : castTile(ndc);
     if (i < 0) return;
     if (onTileClickExternal) { onTileClickExternal(i); return; }
-    /* 默认行为：转发给 DOM 格子（uix 的地契弹窗 / 选格逻辑原样生效） */
     const el = document.querySelector('.tile[data-idx="' + i + '"]');
     if (el) { try { el.click(); } catch (e) { /* ignore */ } }
   }
@@ -2926,190 +3146,234 @@ const V3D = (() => {
     potScaleTgt = 1 + Math.min(0.9, Math.sqrt(pot) / 130);
   }
 
-  /* ================= 主循环 ================= */
+  /* ================= 扁平动画回调缓存（取代每帧 2,000 节点递归 traverse） ================= */
+  function rebuildAnimCache() {
+    animCache.length = 0;
+    const collect = root => {
+      if (!root) return;
+      root.traverse(o => {
+        const a = o.userData && o.userData.anim;
+        if (a && a.length) animCache.push(o);
+      });
+    };
+    collect(staticRoot);
+    collect(fxRoot);
+    collect(tokenRoot);
+    animCacheDirty = false;
+  }
+  function runCachedAnims(t, dt) {
+    if (animCacheDirty) rebuildAnimCache();
+    for (let i = 0; i < animCache.length; i++) {
+      const o = animCache[i];
+      if (!o.parent) continue;
+      const a = o.userData && o.userData.anim;
+      if (!a) continue;
+      for (let j = 0; j < a.length; j++) a[j](t, dt);
+    }
+  }
+
+  /* ================= 主循环（逻辑步进与 rAF 渲染分离，杜绝后台堆叠多 rAF 与假降级） ================= */
   let hbWatch = 0;
   let lastTick = 0;
-  const loopFn = (dtOverride) => {
-    lastTick = performance.now();
-    if (!running) { rafId = 0; return; }
-    /* rAF 回调自带时间戳形参：不包一层，loopFn 的 dtOverride 会被当成 dt（秒），
-     * 键盘速度爆到 1e5 被边界钳制吃掉（WASD 相机失效）且 tween a.t += dt 瞬间完成 */
-    rafId = requestAnimationFrame(function () { loopFn(); });
-    const dt = dtOverride != null ? dtOverride : Math.min(0.05, clock.getDelta());
-    if (!renderer || !container || container.offsetParent === null) return;  // 对局界面隐藏时休眠
+  function stepLogic(dt) {
     worldT += dt;
+    for (let i = anims.length - 1; i >= 0; i--) {
+      const a = anims[i];
+      a.t += dt;
+      const k = Math.min(1, a.t / a.dur);
+      try { a.cb(k); } catch (e) { window.__errs && window.__errs.push('v3d tween: ' + e.message); }
+      if (k >= 1) { anims.splice(i, 1); a.res(); }
+    }
+    if (window.BuildAnim3D) { try { BuildAnim3D.tick(dt); } catch (e) { /* ignore */ } }
+  }
+  const rafCb = () => {
+    rafId = 0;
+    loopFn();
+  };
+  const loopFn = () => {
+    lastTick = performance.now();
+    if (!running || glContextLost) { rafId = 0; return; }
+    if (!rafId) rafId = requestAnimationFrame(rafCb);
+    const dt = Math.min(0.05, clock.getDelta());
+    if (document.hidden || !renderer || !container || container.offsetParent === null) return;
 
-      /* tween 队列 */
-      for (let i = anims.length - 1; i >= 0; i--) {
-        const a = anims[i];
-        a.t += dt;
-        const k = Math.min(1, a.t / a.dur);
-        try { a.cb(k); } catch (e) { window.__errs && window.__errs.push('v3d tween: ' + e.message); }
-        if (k >= 1) { anims.splice(i, 1); a.res(); }
+    stepLogic(dt);
+
+    /* 角色 */
+    let walkingToken = false;
+    for (const [, rig] of tokens) {
+      if (!rig.dead) {
+        if (rig.mode === 'walk') walkingToken = true;
+        rig.phase += dt * (rig.mode === 'walk' ? 13 * spd() : 2.2);
+        animToken(rig, dt, worldT);
       }
+    }
 
-      /* 角色 */
-      for (const [, rig] of tokens) {
-        if (!rig.dead) {
-          rig.phase += dt * (rig.mode === 'walk' ? 13 * spd() : 2.2);
-          animToken(rig, dt, worldT);
+    /* 骑乘同步 */
+    for (const [, rig] of tokens) {
+      const ride = rig.ride;
+      if (!ride) continue;
+      ride.group.position.x = rig.group.position.x;
+      ride.group.position.z = rig.group.position.z;
+      ride.group.position.y = ride.baseY + (ride.kind === 'plane'
+        ? Math.sin(worldT * 5) * 0.16 : Math.sin(worldT * 9) * 0.045);
+      rig.group.position.y = ride.group.position.y + ride.mountY;
+    }
+
+    /* 归属旗迎风摆动 */
+    for (let i = 0; i < flags.length; i++) {
+      const f = flags[i];
+      if (f && f.pivot) f.pivot.rotation.y = Math.sin(worldT * 2.6 + i * 1.3) * 0.26;
+    }
+
+    /* 幸运格金环脉冲 */
+    if (luckyRing && luckyRing.visible) {
+      const s = 1 + Math.sin(worldT * 4.2) * 0.09;
+      luckyRing.scale.setScalar(s);
+      luckyRing.children[0].material.opacity = 0.62 + Math.sin(worldT * 4.2) * 0.3;
+    }
+    /* 行动角色高亮 */
+    if (activeRing && activeRing.visible) {
+      const T = tokens.get(activeIdx);
+      if (T && !T.dead) {
+        activeRing.position.set(T.group.position.x, ROAD_TOP_Y + 0.04, T.group.position.z);
+        activeRing.scale.setScalar(1 + Math.sin(worldT * 4) * 0.08);
+      } else activeRing.visible = false;
+    }
+
+    /* 格子闪光衰减 + 悬停微亮 + 抬升 3D 高亮外框 */
+    for (let i = flashList.length - 1; i >= 0; i--) {
+      const f = flashList[i];
+      f.t += dt;
+      const k = f.t / f.dur;
+      if (k >= 1) { f.mat.emissive.setScalar(0); f.mat.emissiveIntensity = 1; flashList.splice(i, 1); continue; }
+      f.mat.emissive.copy(f.color);
+      f.mat.emissiveIntensity = Math.sin(k * Math.PI) * f.peak;
+    }
+    if (prevHoverIdx !== hoverIdx) {
+      const pm = (prevHoverIdx >= 0 && tileTops[prevHoverIdx]) ? tileTops[prevHoverIdx].mat : null;
+      if (pm && !flashList.some(f => f.mat === pm) && !(pickSet && pickSet.has(prevHoverIdx))) { pm.emissive.setScalar(0); pm.emissiveIntensity = 1; }
+      prevHoverIdx = hoverIdx;
+      if (hoverFrame) {
+        if (hoverIdx >= 0) {
+          const hw = worldOf(hoverIdx);
+          hoverFrame.position.set(hw.x, TILE_TOP + 0.095, hw.z);
+          hoverFrame.visible = true;
+        } else {
+          hoverFrame.visible = false;
         }
       }
+    }
+    if (hoverIdx >= 0 && tileTops[hoverIdx] && !flashList.some(f => f.mat === tileTops[hoverIdx].mat)) {
+      tileTops[hoverIdx].mat.emissive.setHex(0xfff2cc);
+      tileTops[hoverIdx].mat.emissiveIntensity = 0.14;
+    }
+    if (pickSet) {
+      const pulse = 0.22 + Math.sin(worldT * 5) * 0.1;
+      if (_pickFrameMat) _pickFrameMat.opacity = 0.62 + Math.sin(worldT * 5) * 0.3;
+      pickSet.forEach(i => {
+        const t = tileTops[i];
+        if (!t || flashList.some(f => f.mat === t.mat)) return;
+        t.mat.emissive.setHex(0xffd23c);
+        t.mat.emissiveIntensity = i === hoverIdx ? 0.5 : pulse;
+      });
+    }
 
-      /* 建筑升级工地动画：独立 fire-and-forget，不参与回合流程 */
-      if (window.BuildAnim3D) { try { BuildAnim3D.tick(dt); } catch (e) { /* ignore */ } }
-      /* 骑乘同步 */
-      for (const [, rig] of tokens) {
-        const ride = rig.ride;
-        if (!ride) continue;
-        ride.group.position.x = rig.group.position.x;
-        ride.group.position.z = rig.group.position.z;
-        ride.group.position.y = ride.baseY + (ride.kind === 'plane'
-          ? Math.sin(worldT * 5) * 0.16 : Math.sin(worldT * 9) * 0.045);
-        rig.group.position.y = ride.group.position.y + ride.mountY;
-      }
+    /* 奖池金币呼吸 */
+    if (potPile) {
+      potScaleCur += (potScaleTgt - potScaleCur) * Math.min(1, dt * 3);
+      potPile.scale.setScalar(potScaleCur);
+    }
 
-      /* 归属旗迎风摆动 */
-      for (let i = 0; i < flags.length; i++) {
-        const f = flags[i];
-        if (f && f.pivot) f.pivot.rotation.y = Math.sin(worldT * 2.6 + i * 1.3) * 0.26;
+    /* 相机模式（使用平滑后的 T.group.rotation.y，避免过弯时 90° 跳变甩镜头） */
+    const followActive = camMode === 'follow' && followIdx >= 0 && camLocks === 0;
+    const followDriving = followActive && !userOrbiting;
+    if (followActive && userOrbiting && performance.now() - lastUserOrbitT > ORBIT_RESUME_MS) {
+      userOrbiting = false;
+    }
+    if (controls && followDriving) {
+      const T = tokens.get(followIdx);
+      if (T && !T.dead) {
+        const tp = T.group.position;
+        const yaw = T.group.rotation.y || 0;
+        _followFwd.set(Math.sin(yaw), 0, Math.cos(yaw));
+        const chase = T.mode === 'walk' ? Math.min(1, dt * 4.5) : Math.min(1, dt * 3);
+        camFw1.copy(tp).addScaledVector(_followFwd, -4.6).add(CAM_UP2.set(0, 3.4, 0));
+        if (camFw1.y < FOLLOW_MIN_Y) camFw1.y = FOLLOW_MIN_Y;
+        camFw2.copy(tp).addScaledVector(_followFwd, 3.2); camFw2.y = 1.2;
+        camera.position.lerp(camFw1, chase);
+        controls.target.lerp(camFw2, chase);
+        camera.lookAt(controls.target);
       }
+    } else if (controls && followActive && userOrbiting) {
+      const T = tokens.get(followIdx);
+      if (T && !T.dead) {
+        camFw1.set(T.group.position.x, T.group.position.y + 1.15, T.group.position.z);
+        controls.target.lerp(camFw1, Math.min(1, dt * 4));
+      }
+    }
 
-      /* 幸运格金环脉冲 */
-      if (luckyRing && luckyRing.visible) {
-        const s = 1 + Math.sin(worldT * 4.2) * 0.09;
-        luckyRing.scale.setScalar(s);
-        luckyRing.children[0].material.opacity = 0.62 + Math.sin(worldT * 4.2) * 0.3;
-      }
-      /* 行动角色高亮 */
-      if (activeRing && activeRing.visible) {
-        const T = tokens.get(activeIdx);
-        if (T && !T.dead) {
-          activeRing.position.set(T.group.position.x, ROAD_TOP_Y + 0.04, T.group.position.z);
-          activeRing.scale.setScalar(1 + Math.sin(worldT * 4) * 0.08);
-        } else activeRing.visible = false;
-      }
+    /* 扁平缓存驱动工厂与角色动画（零每帧全树递归） */
+    runCachedAnims(worldT, dt);
 
-      /* 格子闪光衰减 + 悬停微亮 */
-      for (let i = flashList.length - 1; i >= 0; i--) {
-        const f = flashList[i];
-        f.t += dt;
-        const k = f.t / f.dur;
-        if (k >= 1) { f.mat.emissive.setScalar(0); f.mat.emissiveIntensity = 1; flashList.splice(i, 1); continue; }
-        f.mat.emissive.copy(f.color);
-        f.mat.emissiveIntensity = Math.sin(k * Math.PI) * f.peak;
-      }
-      if (prevHoverIdx !== hoverIdx) {
-        const pm = (prevHoverIdx >= 0 && tileTops[prevHoverIdx]) ? tileTops[prevHoverIdx].mat : null;
-        if (pm && !flashList.some(f => f.mat === pm) && !(pickSet && pickSet.has(prevHoverIdx))) { pm.emissive.setScalar(0); pm.emissiveIntensity = 1; }
-        prevHoverIdx = hoverIdx;
-      }
-      if (hoverIdx >= 0 && tileTops[hoverIdx] && !flashList.some(f => f.mat === tileTops[hoverIdx].mat)) {
-        tileTops[hoverIdx].mat.emissive.setHex(0xfff2cc);
-        tileTops[hoverIdx].mat.emissiveIntensity = 0.14;
-      }
-      /* 选格高亮：可选格金色脉冲（悬停格更亮） */
-      if (pickSet) {
-        const pulse = 0.22 + Math.sin(worldT * 5) * 0.1;
-        pickSet.forEach(i => {
-          const t = tileTops[i];
-          if (!t || flashList.some(f => f.mat === t.mat)) return;
-          t.mat.emissive.setHex(0xffd23c);
-          t.mat.emissiveIntensity = i === hoverIdx ? 0.5 : pulse;
-        });
-      }
+    /* 阴影按需重绘：
+     *   · 掷骰期间由 rollDice 内的 2 帧节流 shadowTick 驱动（不再被 diceRolling 每帧覆写）
+     *   · 纯自发光 flashList 不触碰阴影
+     *   · 骑乘 / 角色行走时刷新阴影；工地动画期间每 3 帧刷新一次 */
+    if (rides.size > 0 || walkingToken) {
+      shadowDirty();
+    } else if (window.BuildAnim3D && BuildAnim3D.stats && BuildAnim3D.stats().live > 0) {
+      if ((++buildAnimShTick % 3) === 0) shadowDirty();
+    }
 
-      /* 奖池金币呼吸 */
-      if (potPile) {
-        potScaleCur += (potScaleTgt - potScaleCur) * Math.min(1, dt * 3);
-        potPile.scale.setScalar(potScaleCur);
-      }
-
-      /* 相机模式：'global' 固定全局机位（不漂移）；'follow' 低机位跟随行动角色走棋盘。
-       * 拖拽即打断跟随（beginUserOrbit 从当前机位续接）；停手 4s 后平滑回归标准跟随机位 */
-      const followActive = camMode === 'follow' && followIdx >= 0 && camLocks === 0;
-      const followDriving = followActive && !userOrbiting;
-      if (followActive && userOrbiting && performance.now() - lastUserOrbitT > ORBIT_RESUME_MS) {
-        userOrbiting = false;    // 无操作超时 → 交还标准跟随（chase lerp 从当前机位平滑接管，不瞬移）
-      }
-      if (controls && followDriving) {
-        const T = tokens.get(followIdx);
-        if (T && !T.dead) {
-          const tp = T.group.position;
-          const fwd = new THREE.Vector3(Math.sin(T.targetRotY || 0), 0, Math.cos(T.targetRotY || 0));
-          const chase = T.mode === 'walk' ? Math.min(1, dt * 4.5) : Math.min(1, dt * 3);
-          /* 跟随机位：贴在角色身后上方，视线越过角色头顶看向前进方向 */
-          camFw1.copy(tp).addScaledVector(fwd, -4.6).add(CAM_UP2.set(0, 3.4, 0));
-          camFw2.copy(tp).addScaledVector(fwd, 3.2); camFw2.y = 1.2;
-          camera.position.lerp(camFw1, chase);
-          controls.target.lerp(camFw2, chase);
-          camera.lookAt(controls.target);
-        }
-      } else if (controls && followActive && userOrbiting) {
-        /* 用户自由轨道：目标点逐渐吸附到被跟随角色（保留用户 yaw/pitch/距离），角色行走时镜头随行 */
-        const T = tokens.get(followIdx);
-        if (T && !T.dead) {
-          camFw1.set(T.group.position.x, T.group.position.y + 1.15, T.group.position.z);
-          controls.target.lerp(camFw1, Math.min(1, dt * 4));
-        }
-      }
-
-      /* 工厂内置动画（喷泉 / 时钟 / 霓虹 / 警灯…）+ 角色待机微动画（呼吸/眨眼/豆豆屏幕滚动…）。
-       * 此前只驱动 staticRoot/fxRoot，tokenRoot 下角色的 userData.anim 从未执行（tu/doudou v3 交付时发现）。 */
-      const B = window.Building3D;
-      if (B && typeof B.runAnims === 'function') {
-        B.runAnims(staticRoot, worldT, dt);
-        B.runAnims(fxRoot, worldT, dt);
-        B.runAnims(tokenRoot, worldT, dt);
-      }
-
-      /* 运动中的帧才刷新阴影贴图（静态场景性能优化） */
-      let motion = diceRolling || rides.size > 0 || flashList.length > 0;
-      if (!motion) { for (const [, rig] of tokens) { if (rig.mode === 'walk' && !rig.dead) { motion = true; break; } } }
-      if (motion) shadowDirty();
-
-      applyKeyboardCam(dt);   /* 键盘辅助镜头（WASD/方向键） */
-      if (controls && !followDriving) controls.update(dt);
-      /* 验收用机位锁：外部写 window.__camLock 即在每帧末覆盖相机（正常玩法不会设置它） */
-      if (window.__camLock) {
-        var LC = window.__camLock;
-        camera.position.set(LC.px, LC.py, LC.pz);
-        camera.lookAt(LC.tx, LC.ty, LC.tz);
-        if (controls) controls.target.set(LC.tx, LC.ty, LC.tz);
-      }
-      /* 跟随/骑乘时相机最低高度 > 沿途建筑最高（~3.0）：低仰角自由轨道也不把镜头压进建筑/地砖内部 */
-      if (followActive && camera.position.y < FOLLOW_MIN_Y) camera.position.y = FOLLOW_MIN_Y;
-      perfTick(dt);           /* FPS 滑动均值采样 → 持续低帧自动降档（只采真正渲染的帧） */
-      renderer.render(scene, camera);
-      updateCenterOverlay();
+    applyKeyboardCam(dt);
+    /* 将跟随模式最低高度钳制传给 MiniOrbit.update（写在 lastPos.copy 之前，不再与 syncFromCamera 打架） */
+    if (controls && !followDriving) controls.update(dt, followActive ? FOLLOW_MIN_Y : null);
+    if (window.__camLock) {
+      var LC = window.__camLock;
+      camera.position.set(LC.px, LC.py, LC.pz);
+      camera.lookAt(LC.tx, LC.ty, LC.tz);
+      if (controls) controls.target.set(LC.tx, LC.ty, LC.tz);
+    }
+    if (followDriving && camera.position.y < FOLLOW_MIN_Y) camera.position.y = FOLLOW_MIN_Y;
+    perfTick(dt);
+    renderer.render(scene, camera);
   };
   function startLoop() {
     if (running && rafId) return;
     running = true;
     clock = clock || new THREE.Clock();
     lastTick = performance.now();
-    /* rAF 看门狗：后台/被遮挡时 rAF 冻结 → loopFn 不再被调度 → 全部 tween 的 await 永挂
-     * （骰子/行走/过场），联机房主切后台 = 整桌卡死。停摆 600ms 后以 250ms 心跳接管
-     * （dt 放宽 0.25 稀疏推进），恢复可见 rAF 自动夺回；有 WebRTC/音频的页面不受深度节流 */
+    /* 后台看门狗：标签页隐藏时 rAF 暂停，仅在有活跃 tween 或工地动画时稀疏推进 stepLogic，
+     * 绝不重调 requestAnimationFrame、绝不渲染、绝不触发 perfTick 假降级。 */
     if (!hbWatch) hbWatch = setInterval(() => {
       if (!running) return;
-      if (performance.now() - lastTick > 600) loopFn(Math.min(0.25, clock.getDelta()));
+      const now = performance.now();
+      if (now - lastTick > 600) {
+        const hasBuild = !!(window.BuildAnim3D && BuildAnim3D.stats && BuildAnim3D.stats().live > 0);
+        if (anims.length > 0 || hasBuild) {
+          lastTick = now;
+          stepLogic(Math.min(0.25, Math.max(0.016, clock ? clock.getDelta() : 0.25)));
+        }
+      }
     }, 250);
-    rafId = requestAnimationFrame(function () { loopFn(); });
+    if (!rafId && !glContextLost) rafId = requestAnimationFrame(rafCb);
   }
 
   function resize() {
     if (!renderer || !container) return;
-    /* 布局尺寸而非 getBoundingClientRect：强制横屏舞台旋转 90° 后 AABB 宽高互换，clientWidth/Height 始终是舞台内真实尺寸 */
     let w = container.clientWidth, h = container.clientHeight;
     if (!(w > 0 && h > 0)) { const rect = container.getBoundingClientRect(); w = rect.width; h = rect.height; }
+    w = Math.round(w); h = Math.round(h);
     if (w < 10 || h < 10) return;
+    const targetPr = Math.min(window.devicePixelRatio || 1, qualityState.cap) * qualityState.prScale;
+    if (w === lastResizeW && h === lastResizeH && Math.abs(targetPr - lastResizePr) < 0.001) return;
+    lastResizeW = w; lastResizeH = h; lastResizePr = targetPr;
+    applyPixelRatio();
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    refreshHomeCam();   /* 宽高比变化 → 重算 fit 机位（global 归位目标随之更新） */
-    /* global 静止机位随宽高比直接吸附新 fit 位（瞬移、无运镜）；
-     * 用户拖拽过视角 / 跟随模式 / 运镜进行中则不打扰，等下次 focusDefault 归位 */
+    refreshHomeCam();
     if (camera && controls && camMode === 'global' && !userOrbiting && camLocks === 0) {
       camera.position.set(HOME_CAM.pos[0], HOME_CAM.pos[1], HOME_CAM.pos[2]);
       controls.target.set(HOME_CAM.target[0], HOME_CAM.target[1], HOME_CAM.target[2]);
@@ -3120,29 +3384,45 @@ const V3D = (() => {
 
   /* ================= 对局场景初始化 / 重置 ================= */
   function abortTransient() {
-    /* 挂起的 tween 直接丢弃、不 resolve：rollDice / flyoverIntro 是多段 await 链，若放行当前段，
-     * 后续段会继续在新一局的共享对象（骰子/相机）上播放；被作废流程永久挂起是这里的正确语义 */
+    activeCamTween = null;
     anims.length = 0;
     camLocks = 0;
     diceRolling = false;
     rides.clear();
     followIdx = -1;
     flashList.length = 0;
+    animatingTiles.clear();
+    if (window.BuildAnim3D && typeof BuildAnim3D.cancelAll === 'function') {
+      try { BuildAnim3D.cancelAll(); } catch (e) { /* ignore */ }
+    }
     try { setPickable(null); } catch (e) { /* ignore */ }
+    if (hoverFrame) hoverFrame.visible = false;
     if (fxRoot) {
-      /* 瞬态特效（横幅 Sprite 的 canvas 纹理 / 光环 / 粒子 / 骑乘车辆）中途打断也要释放 GPU 资源：此前只 remove 不 dispose */
       while (fxRoot.children.length) disposeGroup(fxRoot.children[0]);
     }
     if (controls) { controls.enabled = true; }
-    if (dice) dice.position.set(DICE_HOME.x, TILE_TOP + 0.65, DICE_HOME.z);
+    if (dice) {
+      dice.position.set(DICE_HOME.x, TILE_TOP + 0.65, DICE_HOME.z);
+      dice.quaternion.identity();
+      if (Array.isArray(dice.material)) {
+        for (let i = 0; i < dice.material.length; i++) {
+          const m = dice.material[i];
+          if (m && m.emissive) { m.emissive.setScalar(0); m.emissiveIntensity = 1; }
+        }
+      }
+    }
+    animCacheDirty = true;
   }
-  /* 完全私有的小对象（高亮环/幸运环）：几何与材质都不与工厂共享，可一并释放 */
   function disposeOwned(g) {
     if (!g) return;
     g.traverse(o => {
       if (o.isMesh) {
-        try { if (o.geometry) o.geometry.dispose(); } catch (e) { /* ignore */ }
-        try { if (o.material && !Array.isArray(o.material)) o.material.dispose(); } catch (e) { /* ignore */ }
+        if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) {
+          try { o.geometry.dispose(); } catch (e) { /* ignore */ }
+        }
+        if (o.material && !Array.isArray(o.material) && !(o.material.userData && o.material.userData.shared)) {
+          try { o.material.dispose(); } catch (e) { /* ignore */ }
+        }
       }
     });
     if (g.parent) g.parent.remove(g);
@@ -3157,18 +3437,26 @@ const V3D = (() => {
     for (let i = 0; i < flags.length; i++) {
       if (flags[i]) { disposeGroup(flags[i].group); flags[i] = null; }
     }
+    clearFlagFootprints();
+    for (let i = 0; i < tileTops.length; i++) {
+      if (tileTops[i]) tileTops[i].lastKey = null;
+    }
     blockMeshes.forEach(g => disposeGroup(g));
     blockMeshes.clear();
-    /* 每局重建的常驻环此前只从 dynRoot 移除、从未 dispose → 每次重开泄漏 3 几何 + 3 材质 */
     disposeOwned(activeRing); activeRing = null;
     disposeOwned(luckyRing); luckyRing = null;
+    disposeOwned(hoverFrame); hoverFrame = null;
+    if (pickFramesGroup && pickFramesGroup.parent) pickFramesGroup.parent.remove(pickFramesGroup);
+    pickFramesGroup = null;
     if (dynRoot) while (dynRoot.children.length) dynRoot.remove(dynRoot.children[0]);
     if (tokenRoot) while (tokenRoot.children.length) tokenRoot.remove(tokenRoot.children[0]);
-    /* dynRoot 清空后需重建常驻对象 */
     buildActiveRing();
     buildLuckyRing();
+    buildHighlightFrames();
     luckyIdx = -2; activeIdx = -1; hoverIdx = -1; prevHoverIdx = -1;
     potScaleCur = 1; potScaleTgt = 1;
+    animCacheDirty = true;
+    pickTargetsDirty = true;
   }
   function initGameScene() {
     if (typeof THREE === 'undefined') return false;
@@ -3184,10 +3472,13 @@ const V3D = (() => {
     updateTileAll();
     rebuildBlocks();
     refreshPot();
+    lastResizeW = lastResizeH = 0;
     resize();
     flushPending();
     shadowDirty();
-    followIdx = localHumanIdx();   /* 跟随视角默认锁定自选角色 */
+    followIdx = localHumanIdx();
+    /* 首帧 shader 预编译，避免 flyoverIntro 第一帧卡顿掉帧 */
+    try { renderer.compile(scene, camera); } catch (e) { /* ignore */ }
     startLoop();
     const skipFly = (typeof location !== 'undefined' &&
       new URLSearchParams(location.search).get('nofly') === '1');
@@ -3209,19 +3500,18 @@ const V3D = (() => {
     init, show,
     initGameScene, updateTileAll, flushPending,
     moveToken, removeToken, updateTile, rebuildBlocks, rollDice, resize,
+    onResize: scheduleResize,
+    toggleCam, setCamMode,
     hideTileBuilding, playBuildAnim, replayBuildAnim,
     flashTile, tileFx, fireworkAtTile, setActive, setPhase,
     rideStart, rideEnd, setTokenHidden, moneyFloat, floatAt,
     focusOn, focusTile, focusDefault, flyoverIntro,
     tokenScreenPos, tileScreenPos, centerOverlayRect,
     refreshPot, abortTransient, worldOf,
-    /* 静态合批（性能）：供 smoke_perf_budget.js 做三角形数/包围盒守恒断言 */
     mergeStaticGroup, setPickable,
     get mergeEnabled() { return MERGE_STATIC; },
-    /* 模块E 只读测试钩子：马路环参数 / 环线行走点 / 环线折线 / 环组 */
     roadPointOf, ringPath,
     roadRingGroup: () => roadRing,
-    /* 移动端适配（M1）：画质分档 / 动态降级 / 触控诊断钩子 */
     applyQualityTier,
     get quality() {
       return {
@@ -3239,10 +3529,10 @@ const V3D = (() => {
     get scene() { return scene; },
     get camera() { return camera; },
     get controls() { return controls; },
-    /* 只读：renderer.info.memory（geometries/textures）供重开泄漏回归断言 */
     get renderer() { return renderer; },
   };
 })();
+if (typeof window !== 'undefined') window.V3D = V3D;
 
 /* ============================================================
  * 自动桥接：把 3D 渲染层挂到 ui（uix.js）上 —— 游戏引擎零改动。

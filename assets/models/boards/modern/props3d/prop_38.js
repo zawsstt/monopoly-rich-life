@@ -116,13 +116,18 @@ function flush(g, hot) {
     var ms = new THREE.Mesh(geo, m); ms.castShadow = ms.receiveShadow = true; g.add(ms);
   }
 }
+var _signTex38m = {};
 function signMesh(txt, w, h, d, bg, fg, ei, neon) {               /* 拱门招牌：Canvas 256×64 → map + emissiveMap（独立 mesh，原生盒 UV） */
-  var c = cv(256, 64), g = c.getContext('2d'); F(g, bg, 0, 0, 256, 64);
-  g.strokeStyle = neon ? '#565c62' : '#f0c060'; g.lineWidth = 3; g.strokeRect(3, 3, 250, 58);
-  if (neon) { g.shadowColor = '#ff5a34'; g.shadowBlur = 7; }
-  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 50px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 35);
-  if (neon) g.fillText(txt, 128, 35);
-  var t = mkTex(c), m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.45, emissive: C('#ffffff'), emissiveMap: t, emissiveIntensity: ei }); m.userData.previewColor = bg;
+  var k = txt + '|' + bg + '|' + fg + '|' + (neon ? 1 : 0), t = _signTex38m[k];
+  if (!t) {
+    var c = cv(256, 64), g = c.getContext('2d'); F(g, bg, 0, 0, 256, 64);
+    g.strokeStyle = neon ? '#565c62' : '#f0c060'; g.lineWidth = 3; g.strokeRect(3, 3, 250, 58);
+    if (neon) { g.shadowColor = '#ff5a34'; g.shadowBlur = 7; }
+    g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 50px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 35);
+    if (neon) g.fillText(txt, 128, 35);
+    t = _signTex38m[k] = mkTex(c);
+  }
+  var m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.45, emissive: C('#ffffff'), emissiveMap: t, emissiveIntensity: ei }); m.userData.previewColor = bg;
   var ms = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); ms.castShadow = ms.receiveShadow = true; return ms;
 }
 function texMesh(id, w, h, d, ei) {                                /* LED/竖招：Canvas → 独立盒网格（六面贴图） */

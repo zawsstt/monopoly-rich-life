@@ -350,38 +350,44 @@ Bag.prototype.torus = function (key, r, tube, x, y, z, seg, arc, rz) {
 
 /* ================= 4. 文字/钟面（Canvas 纹理，独立小 mesh） ================= */
 function signMesh(text, w, h) {
-  var cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
-  var g = cv.getContext('2d');
-  g.fillStyle = '#16324e'; g.fillRect(0, 0, 256, 64);
-  for (var si = 0; si < 20; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)'; g.fillRect((si * 41) % 256, (si * 29) % 64, 3 + (si % 4), 2); }
-  g.strokeStyle = '#c8d2da'; g.lineWidth = 5; g.strokeRect(4, 4, 248, 56);
-  g.fillStyle = '#f2f6f8'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = 'bold 38px "Microsoft YaHei","PingFang SC",sans-serif';
-  g.fillText(text, 128, 34);
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.1, emissive: C('#8aa8bd'), emissiveIntensity: 0.25 });
+  var key = 'sign:' + text, tex = _tex[key];
+  if (!tex) {
+    var cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#16324e'; g.fillRect(0, 0, 256, 64);
+    for (var si = 0; si < 20; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)'; g.fillRect((si * 41) % 256, (si * 29) % 64, 3 + (si % 4), 2); }
+    g.strokeStyle = '#c8d2da'; g.lineWidth = 5; g.strokeRect(4, 4, 248, 56);
+    g.fillStyle = '#f2f6f8'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold 38px "Microsoft YaHei","PingFang SC",sans-serif';
+    g.fillText(text, 128, 34);
+    tex = _tex[key] = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+  }
+  var m = _tex['signMat:' + text] || (_tex['signMat:' + text] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.1, emissive: C('#8aa8bd'), emissiveIntensity: 0.25 }));
   var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
   mesh.castShadow = true;
   return mesh;
 }
 function clockFaceMesh(r) {
-  var cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
-  var g = cv.getContext('2d');
-  g.fillStyle = '#f4f2ea'; g.fillRect(0, 0, 128, 128);
-  g.strokeStyle = '#3a3d40'; g.lineWidth = 4;
-  g.beginPath(); g.arc(64, 64, 58, 0, PI * 2); g.stroke();
-  var i, a;
-  for (i = 0; i < 60; i++) {
-    a = i / 60 * PI * 2;
-    var maj = (i % 5 === 0);
-    g.strokeStyle = maj ? '#2b2e30' : 'rgba(43,46,48,0.45)';
-    g.lineWidth = maj ? 5 : 1.5;
-    g.beginPath(); g.moveTo(64 + (maj ? 44 : 50) * Math.cos(a), 64 + (maj ? 44 : 50) * Math.sin(a)); g.lineTo(64 + 54 * Math.cos(a), 64 + 54 * Math.sin(a)); g.stroke();
+  var m = _tex['clockFaceMat'];
+  if (!m) {
+    var cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#f4f2ea'; g.fillRect(0, 0, 128, 128);
+    g.strokeStyle = '#3a3d40'; g.lineWidth = 4;
+    g.beginPath(); g.arc(64, 64, 58, 0, PI * 2); g.stroke();
+    var i, a;
+    for (i = 0; i < 60; i++) {
+      a = i / 60 * PI * 2;
+      var maj = (i % 5 === 0);
+      g.strokeStyle = maj ? '#2b2e30' : 'rgba(43,46,48,0.45)';
+      g.lineWidth = maj ? 5 : 1.5;
+      g.beginPath(); g.moveTo(64 + (maj ? 44 : 50) * Math.cos(a), 64 + (maj ? 44 : 50) * Math.sin(a)); g.lineTo(64 + 54 * Math.cos(a), 64 + 54 * Math.sin(a)); g.stroke();
+    }
+    g.fillStyle = '#2b2e30'; g.beginPath(); g.arc(64, 64, 4, 0, PI * 2); g.fill();
+    g.fillStyle = '#9c2b24'; g.fillRect(62, 20, 4, 12);
+    var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+    m = _tex['clockFaceMat'] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.4 });
   }
-  g.fillStyle = '#2b2e30'; g.beginPath(); g.arc(64, 64, 4, 0, PI * 2); g.fill();
-  g.fillStyle = '#9c2b24'; g.fillRect(62, 20, 4, 12);
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.4 });
   return new THREE.Mesh(new THREE.CircleGeometry(r, 24), m);
 }
 

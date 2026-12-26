@@ -253,7 +253,7 @@ function define(THREE) {
       bx += bw + 2 + r() * 6;
     }
     /* 城市窗火（暖点） */
-    for (var w = 0; w < 110; w++) {
+    for (var wi = 0; wi < 110; wi++) {
       c.globalAlpha = 0.35 + r() * 0.6;
       c.fillStyle = '#ffc36b';
       c.fillRect(r() * 508, GND - 80 + r() * 78, 2.2, 2.8);
@@ -427,14 +427,13 @@ function define(THREE) {
   var M = {};
 
   function buildMaterials() {
-    /* 墙：壁纸贴图（v0.28 单周期=16/25 单位；整周期铺贴防段间错缝） */
-    M.wallWide = std('#c8a878', { rough: 0.95, map: texWallpaper() });
-    M.wallWide.map.repeat.set(8, 2.5);
-    M.wallBack = std('#c8a878', { rough: 0.95, map: texWallpaper() });
-    M.wallBack.map.repeat.set(3, 2.5);
-    M.wallLow = std('#c8a878', { rough: 0.95, map: texWallpaper() });
-    M.wallLow.map.repeat.set(2, 1);
+    /* 墙：共享单一 512px 壁纸贴图（不同宽度墙面按世界尺寸缩放 UV，省 2 张 512² 纹理与 2 份材质） */
+    var wallTex = texWallpaper();
+    wallTex.wrapS = wallTex.wrapT = THREE.RepeatWrapping;
+    wallTex.repeat.set(8, 2.5);
+    M.wallWide = std('#c8a878', { rough: 0.95, map: wallTex });
     M.wainscot = std('#8a6a44', { rough: 0.9, map: texWainscot() });
+    M.wainscot.map.wrapS = M.wainscot.map.wrapT = THREE.RepeatWrapping;
     M.wainscot.map.repeat.set(12, 1);         /* 200 单位 ÷ 16.67 = 12 整周期 */
     M.woodDark = std('#3a2415', { rough: 0.82 });
     M.woodMid = std('#5f3a1c', { rough: 0.78 });
@@ -487,12 +486,29 @@ function define(THREE) {
     m.castShadow = true;
     return m;
   }
+  function noCast(root) {
+    if (!root) return root;
+    root.traverse(function (o) { if (o.isMesh) o.castShadow = false; });
+    return root;
+  }
   function addAnim(g, fn) {
     if (!g.userData.anim) g.userData.anim = [];
     g.userData.anim.push(fn);
   }
 
-  /* ================= 清理：毛毡圆桌 + 外圈 Ring + 棋盘外围散件（v1 契约） ================= */
+  /* ================= 清理：毛毡圆桌 + 外圈 Ring + 棋盘外围散件（释放几何/私有纹理避免启动泄漏） ================= */
+  function disposeRemoved(obj) {
+    if (!obj) return;
+    obj.traverse(function (n) {
+      if (n.isMesh) {
+        try { if (n.geometry) n.geometry.dispose(); } catch (e) { /* ignore */ }
+      }
+      if (n.isSprite && n.material) {
+        try { if (n.material.map) n.material.map.dispose(); } catch (e) { /* ignore */ }
+        try { n.material.dispose(); } catch (e) { /* ignore */ }
+      }
+    });
+  }
   function cleanup(staticRoot) {
     var removed = { felt: 0, scatter: 0 };
     var kids = staticRoot.children.slice();
@@ -504,9 +520,9 @@ function define(THREE) {
         if (o.geometry.type === 'CircleGeometry' && (p.radius || 0) >= 60) isFelt = true;
         if (o.geometry.type === 'RingGeometry' && (p.outerRadius || 0) >= 60) isFelt = true;
       }
-      if (isFelt) { staticRoot.remove(o); removed.felt++; continue; }
+      if (isFelt) { staticRoot.remove(o); disposeRemoved(o); removed.felt++; continue; }
       if (Math.abs(o.position.x) > 23.5 || Math.abs(o.position.z) > 17.5) {
-        staticRoot.remove(o); removed.scatter++;
+        staticRoot.remove(o); disposeRemoved(o); removed.scatter++;
       }
     }
     return removed;
@@ -525,7 +541,9 @@ function define(THREE) {
           o.intensity = 0.10;
           o.color = lin('#ffd9a8');
         } else if (o.isDirectionalLight) {
-          if (o.castShadow) { o.intensity = 0.6; o.color = lin('#ffe3b8'); }   // 主阳光：保棋盘照度
+          /* 按名称/标记识别主阳光：?quality=low 关闭阴影时 castShadow=false，避免误当冷补光压暗到 0.1 */
+          var isSun = (o.name === 'main-sun') || (o.userData && o.userData.isMainSun) || o.castShadow;
+          if (isSun) { o.intensity = 0.6; o.color = lin('#ffe3b8'); }           // 主阳光：保棋盘照度
           else { o.intensity = 0.1; }                                          // 冷补光压暗
         }
       }
@@ -541,21 +559,25 @@ function define(THREE) {
     floor.receiveShadow = true;
     room.add(floor);
 
-    /* 墙：单面 Plane 正面朝房内（相机飞出房间近墙背面自动剔除）；壁纸上墙 */
+    /* 墙：单面 Plane 正面朝房内；统一用 M.wallWide 并按宽/高缩放 UV，免建重复 512² 壁纸贴图 */
     function wall(name, w, h, x, y, z, rotY, mat) {
-      var m = mesh(new THREE.PlaneGeometry(w, h), mat, x, y, z, name);
+      var geo = new THREE.PlaneGeometry(w, h);
+      if (w !== 200 || h !== WALL_H) {
+        var uv = geo.attributes.uv;
+        var sx = w / 200, sy = h / WALL_H;
+        for (var ui = 0; ui < uv.count; ui++) uv.setXY(ui, uv.getX(ui) * sx, uv.getY(ui) * sy);
+      }
+      var m = mesh(geo, mat, x, y, z, name);
       m.rotation.y = rotY;
       m.receiveShadow = true;
       m.userData.envWall = name;
       room.add(m);
     }
-    /* 背墙窗侧段：宽 72，中心 (-100+-28)/2=-64 → 覆盖 x∈[-100,-28]，窗洞 [-28,28] 真正露出
-     *（v1 误写为 -ROOM_HALF/2 - WIN.x0/2 = -36 → 两段合拢挡死窗洞、±[72,100] 反而漏空） */
     var WS = WIN.x0 - (-ROOM_HALF);   // 72
-    wall('env3d-wall-back-L', WS, WALL_H, (-ROOM_HALF + WIN.x0) / 2, FLOOR_Y + WALL_H / 2, -ROOM_HALF, 0, M.wallBack);
-    wall('env3d-wall-back-R', WS, WALL_H, (ROOM_HALF + WIN.x1) / 2, FLOOR_Y + WALL_H / 2, -ROOM_HALF, 0, M.wallBack);
-    wall('env3d-wall-back-T', WIN.x1 - WIN.x0, FLOOR_Y + WALL_H - WIN.y1, 0, (FLOOR_Y + WALL_H + WIN.y1) / 2, -ROOM_HALF, 0, M.wallLow);
-    wall('env3d-wall-back-B', WIN.x1 - WIN.x0, WIN.y0 - FLOOR_Y, 0, (FLOOR_Y + WIN.y0) / 2, -ROOM_HALF, 0, M.wallLow);
+    wall('env3d-wall-back-L', WS, WALL_H, (-ROOM_HALF + WIN.x0) / 2, FLOOR_Y + WALL_H / 2, -ROOM_HALF, 0, M.wallWide);
+    wall('env3d-wall-back-R', WS, WALL_H, (ROOM_HALF + WIN.x1) / 2, FLOOR_Y + WALL_H / 2, -ROOM_HALF, 0, M.wallWide);
+    wall('env3d-wall-back-T', WIN.x1 - WIN.x0, FLOOR_Y + WALL_H - WIN.y1, 0, (FLOOR_Y + WALL_H + WIN.y1) / 2, -ROOM_HALF, 0, M.wallWide);
+    wall('env3d-wall-back-B', WIN.x1 - WIN.x0, WIN.y0 - FLOOR_Y, 0, (FLOOR_Y + WIN.y0) / 2, -ROOM_HALF, 0, M.wallWide);
     wall('env3d-wall-front', 200, WALL_H, 0, FLOOR_Y + WALL_H / 2, ROOM_HALF, PI, M.wallWide);
     wall('env3d-wall-left', 200, WALL_H, -ROOM_HALF, FLOOR_Y + WALL_H / 2, 0, PI / 2, M.wallWide);
     wall('env3d-wall-right', 200, WALL_H, ROOM_HALF, FLOOR_Y + WALL_H / 2, 0, -PI / 2, M.wallWide);
@@ -573,7 +595,7 @@ function define(THREE) {
     wains(200, -ROOM_HALF + 0.18, 0, PI / 2);
     wains(200, ROOM_HALF - 0.18, 0, -PI / 2);
 
-    /* 踢脚线 + 护墙顶饰条 + 挂画线 + 檐口线脚（四墙） */
+    /* 踢脚线 + 护墙顶饰条 + 挂画线 + 檐口线脚（四墙远景，不投阴影） */
     var trims = [];
     [[0, -ROOM_HALF + 0.5, 0], [0, ROOM_HALF - 0.5, 0], [-ROOM_HALF + 0.5, 0, 1], [ROOM_HALF - 0.5, 0, 1]].forEach(function (a) {
       var horiz = a[2] === 0;
@@ -584,6 +606,7 @@ function define(THREE) {
     });
     trims.forEach(function (a, i) {
       var b = box(a[0], a[1], a[2], i % 4 === 3 ? M.woodDark : M.woodMid, a[3], a[4], a[5]);
+      b.castShadow = false;
       if (i % 4 === 3) b.name = 'env3d-crown';
       if (i % 4 === 1) b.name = 'env3d-wainsrail';
       room.add(b);
@@ -692,6 +715,7 @@ function define(THREE) {
     frame.add(mesh(new THREE.PlaneGeometry(2.6, 3.4), new THREE.MeshStandardMaterial({ map: texPicture(92), roughness: 0.9 }), 0, 2.0, 0.2));
     g.add(frame);
 
+    noCast(g);
     parent.add(g);
   }
 
@@ -895,6 +919,7 @@ function define(THREE) {
       }
     });
 
+    noCast(g);
     parent.add(g);
     return g;
   }
@@ -1048,6 +1073,7 @@ function define(THREE) {
     rivets.frustumCulled = false;
     rivets.castShadow = false;
     g.add(rivets);
+    noCast(g);
     parent.add(g);
   }
 
@@ -1057,8 +1083,7 @@ function define(THREE) {
     g.name = 'env3d-ladder';
     g.position.set(-33, FLOOR_Y, -78.7);
     g.rotation.y = 0.1;
-    g.rotation.x = -0.464;                   /* 右柱球帽恰贴书架前沿角柱脸（z≈-89.9，y≈-9）；v2.1 后移 1.1：
-                                                原 z=-79.8 时右杆端+球帽嵌入角柱 0.3~0.9（分段体积 0.42） */
+    g.rotation.x = -0.464;
     [-2.1, 2.1].forEach(function (x) {
       var rail = box(0.9, 23.5, 0.55, M.woodMid, x, 11.75, 0);
       g.add(rail);
@@ -1072,6 +1097,7 @@ function define(THREE) {
       g.add(box(4.2, 0.34, 1.25, M.woodMid, 0, y, 0));
       g.add(box(4.2, 0.16, 0.3, M.woodDark, 0, y + 0.25, 0.55));   /* 级缘防滑条 */
     }
+    noCast(g);
     parent.add(g);
   }
 
@@ -1105,6 +1131,7 @@ function define(THREE) {
       leaf.rotation.z = (r() - 0.5) * 0.55;
       g.add(leaf);
     }
+    noCast(g);
     parent.add(g);
     return g;
   }
@@ -1139,7 +1166,7 @@ function define(THREE) {
       leg.rotation.z = -Math.cos(ang) * 0.5;
       leg.rotation.x = Math.sin(ang) * 0.5;
       g.add(leg);
-      g.add(sph(0.22, 8, 6, M.brass, Math.cos(ang) * 1.85, 0.23, Math.sin(ang) * 1.85));   /* 球脚底 y=0.01 落桌（原 0.16 沉桌 0.06） */
+      g.add(sph(0.22, 8, 6, M.brass, Math.cos(ang) * 1.85, 0.23, Math.sin(ang) * 1.85));
     }
     g.add(sph(0.55, 10, 8, M.brass, 0, 1.8, 0));
     g.add(cyl(0.22, 0.3, 1.7, 10, M.brass, 0, 2.8, 0));
@@ -1180,8 +1207,8 @@ function define(THREE) {
     parent.add(g);
   }
 
-  /* ================= 台灯 ×2（绿罩 banker lamp：关节灯臂 + 罩内暖光 + 拉绳 + 呼吸微闪） ================= */
-  function buildLamp(parent, x, z, lightIntensity, phase) {
+  /* ================= 台灯 ×2（绿罩 banker lamp：独立呼吸材质 + 按画质启用 PointLight） ================= */
+  function buildLamp(parent, x, z, lightIntensity, phase, liteLights) {
     var g = new THREE.Group();
     g.name = 'env3d-lamp';
     g.position.set(x, DESK_TOP_Y, z);
@@ -1197,12 +1224,13 @@ function define(THREE) {
     var arm = cyl(0.16, 0.2, 1.9, 8, M.brass, 0, 5.3, 0);
     arm.rotation.z = 0.12;
     g.add(arm);
-    /* 灯泡 + 绿罩（外绿内暖，r2.3 → 桌角位不压 plinth）+ 罩口铜环 + 顶钮 */
-    g.add(sph(0.5, 10, 8, M.bulb, 0, 6.05, 0));
+    /* 每盏台灯独立克隆灯泡/内罩材质，避免双灯互相覆盖呼吸相位 */
+    var bulbMat = M.bulb.clone(), innerMat = M.shadeInner.clone();
+    g.add(sph(0.5, 10, 8, bulbMat, 0, 6.05, 0));
     var shade = mesh(new THREE.SphereGeometry(2.3, 16, 10, 0, PI * 2, 0, PI / 2), M.shadeGreen, 0, 6.2, 0);
     shade.scale.y = 0.76;
     g.add(shade);
-    var inner = mesh(new THREE.SphereGeometry(2.14, 14, 8, 0, PI * 2, 0, PI / 2), M.shadeInner, 0, 6.2, 0);
+    var inner = mesh(new THREE.SphereGeometry(2.14, 14, 8, 0, PI * 2, 0, PI / 2), innerMat, 0, 6.2, 0);
     inner.scale.y = 0.72;
     g.add(inner);
     var rim = mesh(new THREE.TorusGeometry(2.24, 0.13, 6, 20), M.brass, 0, 6.22, 0);
@@ -1212,25 +1240,28 @@ function define(THREE) {
     /* 拉绳开关：罩沿垂下细绳 + 坠珠 */
     g.add(cyl(0.035, 0.035, 1.3, 4, M.iron, 2.1, 5.4, 0));
     g.add(sph(0.12, 6, 5, M.brass, 2.1, 4.7, 0));
-    /* 暖光 PointLight + 呼吸微闪（emissive ±0.06，零分配 anim） */
-    var bulbMat = M.bulb, innerMat = M.shadeInner;
-    if (lightIntensity > 0) {
-      var pl = new THREE.PointLight(lin('#ffbe72'), lightIntensity, 65, 2);
+    /* 暖光 PointLight（mobile/low 画质不创建以省每像素光照循环）+ 呼吸微闪 */
+    var pl = null;
+    if (lightIntensity > 0 && !liteLights) {
+      pl = new THREE.PointLight(lin('#ffbe72'), lightIntensity, 65, 2);
+      pl.name = 'env3d-extra-light';
       pl.position.set(0, 6.0, 0);
       g.add(pl);
+    }
+    if (lightIntensity > 0) {
       addAnim(g, function (t) {
         var k = Math.sin(t * 2.2 + phase);
         bulbMat.emissiveIntensity = 2.6 + 0.06 * k;
         innerMat.emissiveIntensity = 1.1 + 0.06 * k;
-        pl.intensity = lightIntensity * (1 + 0.05 * k);
+        if (pl) pl.intensity = lightIntensity * (1 + 0.05 * k);
       });
     }
     parent.add(g);
     return g;
   }
 
-  /* ================= 壁挂灯笼油灯 ×2（挂架 + 链环 + 四柱笼 + 玻璃罩 + 火苗微闪；整体 ×3.2 适配房间尺度 ≈ 书架高 1/6） ================= */
-  function buildLantern(parent, x, seed) {
+  /* ================= 壁挂灯笼油灯 ×2 ================= */
+  function buildLantern(parent, x, seed, liteLights) {
     var g = new THREE.Group();
     g.name = 'env3d-lantern';
     g.position.set(x, FLOOR_Y + 24, -ROOM_HALF + 1.6);
@@ -1257,28 +1288,31 @@ function define(THREE) {
     tray.rotation.y = PI / 4;
     g.add(tray);
     g.add(sph(0.14, 6, 5, M.iron, 0, -1.52, 1.05));
-    /* 玻璃罩（暖透 + 自发光让整盏灯笼在远处也读得出）+ 火焰（双层：焰心 + 外焰） */
+    /* 玻璃罩 + 火焰（双层：焰心 + 外焰） */
     g.add(cyl(0.7, 0.7, 1.55, 10, std('#ffc98a', { rough: 0.15, transparent: true, opacity: 0.32, depthWrite: false, emissive: '#ff9a40', ei: 0.7 }), 0, -0.4, 1.05));
     var flame = sph(0.28, 8, 6, M.flame, 0, -0.2, 1.05);
     flame.scale.set(1, 1.6, 1);
-    flame.castShadow = false;
     g.add(flame);
     var core = sph(0.14, 6, 5, M.flameCore, 0, -0.24, 1.05);
     core.scale.set(1, 1.5, 1);
-    core.castShadow = false;
     g.add(core);
-    /* 灯火 PointLight + 火苗摇曳（零分配 anim）；组已 ×2.2，光照距离按世界单位给足 */
-    var pl = new THREE.PointLight(lin('#ffb46a'), 2.0, 80, 2);
-    pl.position.set(0, -0.3, 1.05);
-    g.add(pl);
+    /* 灯火 PointLight（mobile/low 画质跳过，大幅减每像素片元光照负担） */
+    var pl = null;
+    if (!liteLights) {
+      pl = new THREE.PointLight(lin('#ffb46a'), 2.0, 80, 2);
+      pl.name = 'env3d-extra-light';
+      pl.position.set(0, -0.3, 1.05);
+      g.add(pl);
+    }
     var ph = seed * 1.7;
     addAnim(g, function (t) {
       var k = 0.5 + 0.5 * Math.sin(t * 9 + ph);
       var j = Math.sin(t * 23 + ph * 3) * 0.06;
       flame.scale.set(1, 1.35 + 0.5 * k + j, 1);
       core.scale.set(1, 1.2 + 0.5 * k, 1);
-      pl.intensity = 2.0 * (0.8 + 0.2 * k + j);
+      if (pl) pl.intensity = 2.0 * (0.8 + 0.2 * k + j);
     });
+    noCast(g);
     parent.add(g);
   }
 
@@ -1322,8 +1356,6 @@ function define(THREE) {
     ink.add(mesh(new THREE.CircleGeometry(0.42, 10), std('#101828', { rough: 0.25 }), 0, 0.755, 0));
     ink.children[ink.children.length - 1].rotation.x = -PI / 2;
     ink.add(mesh(new THREE.TorusGeometry(0.32, 0.06, 5, 10), M.brass, 0, 1.2, 0));
-    /* 羽毛笔 v2.1：笔杆改笔尖端贴桌、粗端微翘（原反向使粗端沉桌 0.03）；羽片锥尖接笔杆粗端、
-     * 沿杆轴向外平铺，scale.x 压薄成水平薄片（原竖片且离杆端 1.7 悬空、底缘穿桌 0.22） */
     var quillShaft = cyl(0.05, 0.09, 3.0, 6, M.feather, -0.4, 0.15, 2.6);
     quillShaft.rotation.z = PI / 2 + 0.06;
     quillShaft.rotation.y = 0.55;
@@ -1359,7 +1391,7 @@ function define(THREE) {
     /* 小相框 */
     var fr = new THREE.Group();
     fr.name = 'env3d-desk-frame';
-    fr.position.set(25.8, DESK_TOP_Y + 0.08, 15.8);   /* +0.08：yaw -0.3 把 3.4 宽边转入 z 后俯仰 -0.1，底角低 ≈0.064 */
+    fr.position.set(25.8, DESK_TOP_Y + 0.08, 15.8);
     fr.rotation.y = -0.3;
     fr.rotation.x = -0.1;
     fr.add(box(3.4, 4.2, 0.3, M.woodMid, 0, 2.1, 0));
@@ -1368,7 +1400,7 @@ function define(THREE) {
     parent.add(fr);
   }
 
-  /* ================= 墙面挂画 ×4（画框 + 卡纸 + 画芯） ================= */
+  /* ================= 墙面挂画 ×4（画框 + 卡纸 + 画芯；远墙不投阴影） ================= */
   function buildPictures(parent) {
     function picture(x, y, z, rotY, seed) {
       var g = new THREE.Group();
@@ -1377,6 +1409,7 @@ function define(THREE) {
       g.add(box(7, 9, 0.5, M.woodMid, 0, 0, 0));
       g.add(mesh(new THREE.PlaneGeometry(6.2, 8.2), std('#d8cdb4', { rough: 0.95 }), 0, 0, 0.27));
       g.add(mesh(new THREE.PlaneGeometry(5.4, 7.4), new THREE.MeshStandardMaterial({ map: texPicture(seed), roughness: 0.9 }), 0, 0, 0.29));
+      noCast(g);
       parent.add(g);
     }
     picture(-ROOM_HALF + 0.4, FLOOR_Y + 24, 60, PI / 2, 61);    /* 左墙 → 朝 +x */
@@ -1390,6 +1423,7 @@ function define(THREE) {
     var THREE2 = env && env.THREE, scene = env && env.scene, staticRoot = env && env.staticRoot;
     if (!THREE2 || !scene || !staticRoot) return;
     if (staticRoot.userData && staticRoot.userData.__env3dDone) return;   /* 幂等：二次调用直接返回 */
+    var liteLights = !!(env && (env.liteLights || env.quality === 'low' || env.quality === 'mobile'));
 
     var removed = cleanup(staticRoot);            /* 1) 清理毛毡/外圈/散件 */
     tuneAtmosphere(scene);                        /* 3) 光照/雾/背景（先行生效，__envTuned 幂等） */
@@ -1408,16 +1442,16 @@ function define(THREE) {
       function () { buildRug(room); },
       function () { buildChair(room); },
       function () { buildLadder(room); },
-      function () { buildPlant(room, 63.5, -86, 1.0, 71, 'env3d-plant-tall'); },   /* 审计#10：外移+缩比，叶球不再插书架#12 结构板 */
+      function () { buildPlant(room, 63.5, -86, 1.0, 71, 'env3d-plant-tall'); },
       function () { buildPlant(room, -86, 52, 0.95, 72, 'env3d-plant-corner'); },
       function () { buildDeskPlant(room); },
       function () { buildGlobe(room); },
-      function () { buildLamp(room, 25.4, -18.2, 1.0, 0.8); },
-      function () { buildLamp(room, -25.4, 18.2, 0.75, 2.6); },
+      function () { buildLamp(room, 25.4, -18.2, 1.0, 0.8, liteLights); },
+      function () { buildLamp(room, -25.4, 18.2, 0.75, 2.6, liteLights); },
       function () { buildKeySpot(room); },
       function () { buildDeskSet(room); },
-      function () { buildLantern(room, -72, 3); },
-      function () { buildLantern(room, 72, 5); },
+      function () { buildLantern(room, -72, 3, liteLights); },
+      function () { buildLantern(room, 72, 5, liteLights); },
       function () { buildPictures(room); },
     ];
     var failed = [];

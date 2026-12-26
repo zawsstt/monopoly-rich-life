@@ -803,7 +803,7 @@ function level3(M, anims) {
   var s3 = lanternString(M, 2, 0.48, anims, 5.4); put(g, s3, -0.5, 1.78, 0.28);
   /* 竹丛（左后高 + 右后）+ 盆栽 */
   var b1 = bambooClump(M, 1.5, anims, 1.7, 'full'); put(g, b1, -1.0, 0.04, -0.55);
-  var b2 = bambooClump(M, 1.1, anims, 3.1, 'mid'); put(g, b2, 0.96, 0.04, -0.6);
+  var b2c = bambooClump(M, 1.1, anims, 3.1, 'mid'); put(g, b2c, 0.96, 0.04, -0.6);
   var p1 = potPlant(M, 0.85); put(g, p1, 0.94, 0.045, 0.6);
   var p2 = potPlant(M, 0.7); put(g, p2, -0.95, 0.045, 0.62);
   var p3 = potPlant(M, 0.6); put(g, p3, 0.62, 0.045, 0.7);

@@ -50,18 +50,20 @@ var TXF = {
 var TDIM = { s: [128, 128], b: [128, 128], t: [128, 128], w: [128, 128], p: [128, 128], l: [128, 128], y: [128, 128], n: [64, 64], f: [64, 64], fs: [64, 64], v: [64, 64], q: [256, 64], d: [128, 64] };
 function tex(id) { if (_TX[id]) return _TX[id]; var d = TDIM[id], c = cv(d[0], d[1]); TXF[id](c.getContext('2d'), c.width, c.height, lcg(1700 + id.charCodeAt(0) * 7)); return (_TX[id] = TX(c)); }
 function signTex(txt, bg, fg) { /* 匾额 256×64：双线边框 + 题字 + 金粉噪点 */
+  var k = 's:' + txt + '|' + bg + '|' + fg; if (_TX[k]) return _TX[k];
   var c = cv(256, 64), g = c.getContext('2d'), R = lcg(966), i;
   F(g, bg, 0, 0, 256, 64); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.lineWidth = 1.5; g.strokeRect(11, 11, 234, 42);
   g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 34);
   for (i = 0; i < 24; i++) { g.fillStyle = 'rgba(255,240,200,' + (0.06 + R() * 0.1).toFixed(2) + ')'; g.fillRect(R() * 256, R() * 64, 2, 1); }
-  return TX(c);
+  return (_TX[k] = TX(c));
 }
 function vSign(txt, bg, fg) { /* 竖幌 64×128：边框 + 双字 */
+  var k = 'v:' + txt + '|' + bg + '|' + fg; if (_TX[k]) return _TX[k];
   var c = cv(64, 128), g = c.getContext('2d');
   F(g, bg, 0, 0, 64, 128); g.strokeStyle = fg; g.lineWidth = 3; g.strokeRect(4, 4, 56, 120);
   g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 34px "Microsoft YaHei",sans-serif';
   g.fillText(txt.charAt(0), 32, 40); g.fillText(txt.charAt(1), 32, 92);
-  return TX(c);
+  return (_TX[k] = TX(c));
 }
 /* ---- 桶系统：桶 = 材质参数；MS() 返回 {b:桶,c:线性顶点色}；flush 同桶合并 + 顶点色 + 世界尺寸 boxUV ---- */
 var BK;

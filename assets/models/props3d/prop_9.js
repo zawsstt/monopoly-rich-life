@@ -200,20 +200,26 @@ function texStone() {  /* 灰石砌块 256px（v2 新增：牌坊/座石） */
   return _texStone;
 }
 /* 匾额：深漆板 + 描金字（faceMat 供微光动画）；板/面片间隙 ≥0.02 防共面 */
+var _plateTex9 = {};
 function textPlate9(text, w, h, o) {
   o = o || {};
-  var cw = 256, ch = 96, c = cv2(cw, ch), g = c.getContext('2d');
-  g.fillStyle = o.bg || '#26221a'; g.fillRect(0, 0, cw, ch);
-  g.strokeStyle = o.border || '#b08a3c'; g.lineWidth = 8; g.strokeRect(8, 8, cw - 16, ch - 16);
-  g.fillStyle = o.fg || '#e8c87a'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = 'bold ' + Math.round(ch * 0.58) + 'px "Microsoft YaHei","PingFang SC","SimHei",sans-serif';
-  g.fillText(text, cw / 2, ch / 2 + 3);
-  var tex = toTex(c);
+  var bg = o.bg || '#26221a', bd = o.border || '#b08a3c', fg = o.fg || '#e8c87a';
+  var tk = text + '|' + bg + '|' + bd + '|' + fg;
+  var tex = _plateTex9[tk];
+  if (!tex) {
+    var cw = 256, ch = 96, c = cv2(cw, ch), g = c.getContext('2d');
+    g.fillStyle = bg; g.fillRect(0, 0, cw, ch);
+    g.strokeStyle = bd; g.lineWidth = 8; g.strokeRect(8, 8, cw - 16, ch - 16);
+    g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold ' + Math.round(ch * 0.58) + 'px "Microsoft YaHei","PingFang SC","SimHei",sans-serif';
+    g.fillText(text, cw / 2, ch / 2 + 3);
+    tex = _plateTex9[tk] = toTex(c);
+  }
   var g6 = grp();
   g6.add(box(w, h, 0.03, o.backMat || MAT(P9.woodD)));
   var face = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.94, h * 0.86),
     new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.15, flatShading: true,
-      emissive: C(o.fg || '#e8c87a'), emissiveIntensity: o.ei !== undefined ? o.ei : 0.12, emissiveMap: tex }));
+      emissive: C(fg), emissiveIntensity: o.ei !== undefined ? o.ei : 0.12, emissiveMap: tex }));
   face.position.z = 0.04; g6.add(face);
   g6.userData.faceMat = face.material;
   return g6;

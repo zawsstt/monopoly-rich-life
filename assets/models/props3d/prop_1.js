@@ -380,7 +380,7 @@ function hipRoof(g, x, y, z, w, d, h, o) {
     }
     GEO[key] = item;
   }
-  var item = GEO[key];
+  item = GEO[key];
   top.add(mesh(item.geo, roofMat));
   top.add(mesh(item.band, getBandMat()));
   if (item.mid) top.add(mesh(item.mid, getBandMat()));

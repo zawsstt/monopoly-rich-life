@@ -380,16 +380,19 @@ Bag.prototype.archRib = function (key, R, tube, PHI, x, y, z) {
 
 /* ================= 4. 站名牌（Canvas 纹理，独立小 mesh） ================= */
 function signMesh(text, w, h) {
-  var cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
-  var g = cv.getContext('2d');
-  g.fillStyle = '#16324e'; g.fillRect(0, 0, 256, 64);
-  for (var si = 0; si < 20; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)'; g.fillRect((si * 41) % 256, (si * 29) % 64, 3 + (si % 4), 2); }
-  g.strokeStyle = '#c8d2da'; g.lineWidth = 5; g.strokeRect(4, 4, 248, 56);
-  g.fillStyle = '#f2f6f8'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = 'bold 38px "Microsoft YaHei","PingFang SC",sans-serif';
-  g.fillText(text, 128, 34);
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.1, emissive: C('#8aa8bd'), emissiveIntensity: 0.25 });
+  var m = _tex['signMat:' + text];
+  if (!m) {
+    var cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#16324e'; g.fillRect(0, 0, 256, 64);
+    for (var si = 0; si < 20; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.16)'; g.fillRect((si * 41) % 256, (si * 29) % 64, 3 + (si % 4), 2); }
+    g.strokeStyle = '#c8d2da'; g.lineWidth = 5; g.strokeRect(4, 4, 248, 56);
+    g.fillStyle = '#f2f6f8'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold 38px "Microsoft YaHei","PingFang SC",sans-serif';
+    g.fillText(text, 128, 34);
+    var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
+    m = _tex['signMat:' + text] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.1, emissive: C('#8aa8bd'), emissiveIntensity: 0.25 });
+  }
   var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
   mesh.castShadow = true;
   return mesh;

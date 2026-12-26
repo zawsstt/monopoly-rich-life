@@ -472,26 +472,33 @@ Bag.prototype.tri = function (key, d, h, x, y, z, ry) {
 /* ================= 4. 文字招牌（Canvas 字纹理，独立 mesh，≤256px） ================= */
 function signMesh(text, w, h, o) {
   o = o || {};
-  var wide = o.vertical ? 64 : 256, high = o.vertical ? 256 : 64;
-  var cv = document.createElement('canvas'); cv.width = wide; cv.height = high;
-  var g = cv.getContext('2d');
-  g.fillStyle = o.bg || (o.red ? '#a3271e' : '#1d2126'); g.fillRect(0, 0, wide, high);
-  for (var si = 0; si < 24; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.18)'; g.fillRect((si * 37) % wide, (si * 53) % high, 3 + (si % 4), 2); }
-  if (o.frame !== false) {
-    g.strokeStyle = o.frameColor || (o.red ? '#e8c545' : '#c8b490'); g.lineWidth = o.vertical ? 5 : 6;
-    g.strokeRect(4, 4, wide - 8, high - 8);
+  var bg = o.bg || (o.red ? '#a3271e' : '#1d2126');
+  var fc = o.frameColor || (o.red ? '#e8c545' : '#c8b490');
+  var fg = o.fg || (o.red ? '#ffd24a' : '#f2e9d8');
+  var tk = 'sign:' + text + '|' + (o.vertical ? 1 : 0) + '|' + (o.frame !== false ? 1 : 0) + '|' + bg + '|' + fc + '|' + fg;
+  var tex = _tex[tk];
+  if (!tex) {
+    var wide = o.vertical ? 64 : 256, high = o.vertical ? 256 : 64;
+    var cv = document.createElement('canvas'); cv.width = wide; cv.height = high;
+    var g = cv.getContext('2d');
+    g.fillStyle = bg; g.fillRect(0, 0, wide, high);
+    for (var si = 0; si < 24; si++) { g.fillStyle = si % 2 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.18)'; g.fillRect((si * 37) % wide, (si * 53) % high, 3 + (si % 4), 2); }
+    if (o.frame !== false) {
+      g.strokeStyle = fc; g.lineWidth = o.vertical ? 5 : 6;
+      g.strokeRect(4, 4, wide - 8, high - 8);
+    }
+    g.fillStyle = fg;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (o.vertical) {
+      var n = text.length, step = (high - 40) / n, fs = Math.min(step * 0.9, wide * 0.62);
+      g.font = 'bold ' + Math.round(fs) + 'px "Microsoft YaHei","PingFang SC",sans-serif';
+      for (var i = 0; i < n; i++) g.fillText(text[i], wide / 2, 22 + step * (i + 0.5));
+    } else {
+      g.font = 'bold ' + Math.round(high * 0.52) + 'px "Microsoft YaHei","PingFang SC",sans-serif';
+      g.fillText(text, wide / 2, high / 2 + 2);
+    }
+    tex = _tex[tk] = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
   }
-  g.fillStyle = o.fg || (o.red ? '#ffd24a' : '#f2e9d8');
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  if (o.vertical) {
-    var n = text.length, step = (high - 40) / n, fs = Math.min(step * 0.9, wide * 0.62);
-    g.font = 'bold ' + Math.round(fs) + 'px "Microsoft YaHei","PingFang SC",sans-serif';
-    for (var i = 0; i < n; i++) g.fillText(text[i], wide / 2, 22 + step * (i + 0.5));
-  } else {
-    g.font = 'bold ' + Math.round(high * 0.52) + 'px "Microsoft YaHei","PingFang SC",sans-serif';
-    g.fillText(text, wide / 2, high / 2 + 2);
-  }
-  var tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
   var m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.1 });
   if (o.neon) { m.emissive = C(o.neonColor || '#ffdf9e'); m.emissiveIntensity = 0.8; }
   var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);

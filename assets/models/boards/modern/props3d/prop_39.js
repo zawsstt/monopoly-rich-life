@@ -128,10 +128,15 @@ function flush(g, hot) {
     var ms = new THREE.Mesh(geo, m); ms.castShadow = ms.receiveShadow = true; g.add(ms);
   }
 }
+var _signTex39m = {};
 function signMesh(txt, w, h, d, bg, fg, ei) {
-  var c = cv(256, 64), g = c.getContext('2d'); F(g, bg, 0, 0, 256, 64); g.strokeStyle = '#ffd7a0'; g.lineWidth = 3; g.strokeRect(4, 4, 248, 56);
-  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 34);
-  var t = mkTex(c), m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.5, emissive: C(fg), emissiveMap: t, emissiveIntensity: ei }); m.userData.previewColor = bg;
+  var k = txt + '|' + bg + '|' + fg, t = _signTex39m[k];
+  if (!t) {
+    var c = cv(256, 64), g = c.getContext('2d'); F(g, bg, 0, 0, 256, 64); g.strokeStyle = '#ffd7a0'; g.lineWidth = 3; g.strokeRect(4, 4, 248, 56);
+    g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 34);
+    t = _signTex39m[k] = mkTex(c);
+  }
+  var m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.5, emissive: C(fg), emissiveMap: t, emissiveIntensity: ei }); m.userData.previewColor = bg;
   var ms = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); ms.castShadow = ms.receiveShadow = true; return ms;
 }
 /* ---- 棕榈叶：5 段下垂 V 形条带（缓存模板 + clone，实例零共享） ---- */

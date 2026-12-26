@@ -792,8 +792,8 @@ function level2(M, anims) {
   var shedRoof = box(0.4, 0.03, 0.36, M.corrShd, -0.52, 1.49, -0.5); shedRoof.rotation.x = 0.16; g.add(shedRoof);
   var sr;
   for (sr = 0; sr < 3; sr++) {
-    var sp = cyl(0.011, 0.011, 0.34, 6, M.corrSun, -0.64 + sr * 0.12, 1.516, -0.5);
-    sp.rotation.x = PI / 2 + 0.16; sp.name = 'corrugated-ribs'; g.add(sp);
+    var ribSp = cyl(0.011, 0.011, 0.34, 6, M.corrSun, -0.64 + sr * 0.12, 1.516, -0.5);
+    ribSp.rotation.x = PI / 2 + 0.16; ribSp.name = 'corrugated-ribs'; g.add(ribSp);
   }
   g.add(cyl(0.09, 0.1, 0.2, 10, M.stone, 0.05, 1.33, -0.62));
   g.add(cyl(0.095, 0.095, 0.02, 10, M.stoneD, 0.05, 1.44, -0.62));

@@ -94,7 +94,7 @@ function texLED() { /* LED 屏内容：暗底 → 渐变 → 品红光斑横带 
   for (i = 0; i < 12; i++) { g.fillStyle = 'rgba(255,220,245,' + (0.3 + R() * 0.5) + ')'; g.fillRect(R() * 128, R() * 96, 2 + R() * 4, 2); }
   for (i = 0; i < 96; i += 3) { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, i, 128, 1); } for (i = 0; i < 128; i += 4) { g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(i, 0, 1, 96); }
   return (_t.e = TX(c)); }
-function signTex(txt, bg, fg) { var c = cv(256, 64), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 256, 64); g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(0, 0, 256, 20); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 34); return TX(c); }
+function signTex(txt, bg, fg) { var k = 's:' + txt + '|' + bg + '|' + fg; if (_t[k]) return _t[k]; var c = cv(256, 64), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 256, 64); g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(0, 0, 256, 20); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",sans-serif'; g.fillText(txt, 128, 34); return (_t[k] = TX(c)); }
 /* ---- 手写合并构建器：同材质几何收集 → 单一 BufferGeometry/Mesh（顶点色分区染色）；W = boxUV 世界尺寸烘焙 ---- */
 var BK, TINT = null, WHITE = new THREE.Color(1, 1, 1);
 function tn(h) { TINT = h ? C(h) : null; }

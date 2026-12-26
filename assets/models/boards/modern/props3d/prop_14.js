@@ -17,10 +17,11 @@ var PI = Math.PI;
 function C(h) { return new THREE.Color(h).convertSRGBToLinear(); }
 function rng(s) { s = s >>> 0; return function () { s = (s + 0x6D2B79F5) >>> 0; var x = Math.imul(s ^ (s >>> 15), 1 | s); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; }; }
 function mkCv(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+var _tc14 = {}, _zm14 = {};
 function tex(cv, rep) { var t = new THREE.CanvasTexture(cv); if (THREE.sRGBEncoding !== undefined) t.encoding = THREE.sRGBEncoding; if (rep) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; }
-function cvTex(w, h, draw) { var cv = mkCv(w, h); draw(cv.getContext('2d'), w, h); return tex(cv, true); }
+function cvTex(w, h, draw) { var k = w + 'x' + h + ':' + draw.toString(); if (_tc14[k]) return _tc14[k]; var cv = mkCv(w, h); draw(cv.getContext('2d'), w, h); return (_tc14[k] = tex(cv, true)); }
 function speck(g, w, h, R, n, a, b, mw, mh) { for (var i = 0; i < n; i++) { g.fillStyle = (i % 2) ? a : b; g.fillRect((R() * w) | 0, (R() * h) | 0, 1 + ((R() * mw) | 0), 1 + ((R() * mh) | 0)); } }
-function zoneMat(map, rough, metal) { return new THREE.MeshStandardMaterial({ vertexColors: true, map: map, roughness: rough, metalness: metal }); }
+function zoneMat(map, rough, metal) { var k = (map ? map.uuid : '') + '|' + rough + '|' + metal; return _zm14[k] || (_zm14[k] = new THREE.MeshStandardMaterial({ vertexColors: true, map: map, roughness: rough, metalness: metal })); }
 var UB = new THREE.BoxGeometry(1, 1, 1), UC = new THREE.CylinderGeometry(0.5, 0.5, 1, 12), UCO4 = new THREE.ConeGeometry(0.5, 1, 4), UCO8 = new THREE.ConeGeometry(0.5, 1, 8),
     USPH = new THREE.SphereGeometry(0.5, 16, 12, 0, PI * 2, 0, PI / 2), UICO = new THREE.IcosahedronGeometry(0.5, 1);
 function MB(dens) { this.p = []; this.n = []; this.c = []; this.u = []; this.d = dens || 1.5; }

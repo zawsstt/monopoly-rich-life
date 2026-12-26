@@ -242,7 +242,10 @@ function texPaint() {  /* 梁枋彩绘带：青绿底 + 朱红团窠 + 鎏金边
   return _texPaint;
 }
 var _carveCanvas = null;
-function carveTex(w, h) {  /* 山花凿刻底纹（UV=形状坐标系 → repeat/offset 适配） */
+var _carveTexCache = {};
+function carveTex(w, h) {  /* 山花凿刻底纹（UV=形状坐标系 → repeat/offset 按尺寸缓存） */
+  var k = Math.round(w * 100) + 'x' + Math.round(h * 100);
+  if (_carveTexCache[k]) return _carveTexCache[k];
   if (!_carveCanvas) {
     var S = 128, c = cv2(S, S), g = c.getContext('2d'), R = rng6(630);
     g.fillStyle = P6.stoneL; g.fillRect(0, 0, S, S);
@@ -252,10 +255,10 @@ function carveTex(w, h) {  /* 山花凿刻底纹（UV=形状坐标系 → repeat
     }
     _carveCanvas = c;
   }
-  var t = toTex(_carveCanvas).clone(); t.needsUpdate = true;
+  var t = toTex(_carveCanvas);
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   t.repeat.set(1 / w, 1 / h); t.offset.set(0.5, 0);
-  return t;
+  return (_carveTexCache[k] = t);
 }
 var _fanCanvas = null, _fanMats = {};
 function fanMat(R) {  /* 拱券 voussoir 扇环材质：UV=形状坐标，放射砖缝 + 楔心石高亮 */
@@ -291,20 +294,26 @@ function fanMat(R) {  /* 拱券 voussoir 扇环材质：UV=形状坐标，放射
 }
 
 /* 匾额：深板 + 描金字（emissiveMap 微光可供动画） */
+var _plateTex6 = {};
 function textPlate6(text, w, h, o) {
   o = o || {};
-  var cw = 256, ch = 96, c = cv2(cw, ch), g = c.getContext('2d');
-  g.fillStyle = o.bg || '#26301f'; g.fillRect(0, 0, cw, ch);
-  g.strokeStyle = o.border || '#8f8570'; g.lineWidth = 10; g.strokeRect(8, 8, cw - 16, ch - 16);
-  g.fillStyle = o.fg || '#e2c274'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = 'bold ' + Math.round(ch * 0.6) + 'px "Microsoft YaHei","PingFang SC","SimHei",sans-serif';
-  g.fillText(text, cw / 2, ch / 2 + 4);
-  var tex = toTex(c);
+  var bg = o.bg || '#26301f', bd = o.border || '#8f8570', fg = o.fg || '#e2c274';
+  var tk = text + '|' + bg + '|' + bd + '|' + fg;
+  var tex = _plateTex6[tk];
+  if (!tex) {
+    var cw = 256, ch = 96, c = cv2(cw, ch), g = c.getContext('2d');
+    g.fillStyle = bg; g.fillRect(0, 0, cw, ch);
+    g.strokeStyle = bd; g.lineWidth = 10; g.strokeRect(8, 8, cw - 16, ch - 16);
+    g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold ' + Math.round(ch * 0.6) + 'px "Microsoft YaHei","PingFang SC","SimHei",sans-serif';
+    g.fillText(text, cw / 2, ch / 2 + 4);
+    tex = _plateTex6[tk] = toTex(c);
+  }
   var g6 = grp();
   g6.add(box(w, h, 0.035, o.backMat || MAT(P6.woodD)));
   var face = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.94, h * 0.86),
     new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.1, flatShading: true,
-      emissive: C(o.fg || '#e2c274'), emissiveIntensity: o.ei !== undefined ? o.ei : 0.12, emissiveMap: tex }));
+      emissive: C(fg), emissiveIntensity: o.ei !== undefined ? o.ei : 0.12, emissiveMap: tex }));
   face.position.z = 0.028; g6.add(face);
   g6.userData.faceMat = face.material;
   return g6;

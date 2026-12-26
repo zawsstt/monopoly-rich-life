@@ -126,7 +126,7 @@ function runAnims(root,t,dt){
 function hipRoofGeo(w,d,h,lift){
   var hw=w/2, hd=d/2, lc=lift, lm=lift*0.35;
   var ring=[[-hw,lc,-hd],[0,lm,-hd],[hw,lc,-hd],[hw,lm,0],[hw,lc,hd],[0,lm,hd],[-hw,lc,hd],[-hw,lm,0]];
-  var pos=[0,h,0];
+  var pos=[];
   for(var i=0;i<8;i++){
     var a=ring[i], b=ring[(i+1)%8];
     pos.push(0,h,0, b[0],b[1],b[2], a[0],a[1],a[2]);
@@ -175,7 +175,7 @@ function gableRoof(w,d,h,o){
 /* 平屋顶（含四边女儿墙），原点在墙顶 */
 function flatTop(w,d,mat){
   var g=grp();
-  g.add(box(w,d,0.05,mat,0,0.025,0));
+  g.add(box(w,0.05,d,mat,0,0.025,0));
   g.add(box(w+0.05,0.07,0.05,mat,0,0.06, d/2));
   g.add(box(w+0.05,0.07,0.05,mat,0,0.06,-d/2));
   g.add(box(0.05,0.07,d-0.05,mat, w/2,0.06,0));
@@ -303,21 +303,27 @@ function rr(g,x,y,w,h,r){
   g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath();
 }
 
-/* 匾额 / 文字牌：Canvas 贴图（零外部资源），木质背板 + 字 */
+/* 匾额 / 文字牌：Canvas 贴图（零外部资源），木质背板 + 字（按文本+配色缓存纹理与材质） */
+var _plateCache={};
 function textPlate(text,w,h,o){
   o=o||{};
-  var cw=256, ch=Math.max(64,Math.round(cw*h/w));
-  var cv=document.createElement('canvas'); cv.width=cw; cv.height=ch;
-  var g=cv.getContext('2d');
   var bg=o.bg||'#20242c', fg=o.fg||'#e7c56a', bd=o.border||'#8f6b1e';
-  rr(g,4,4,cw-8,ch-8,12); g.fillStyle=bg; g.fill();
-  g.lineWidth=8; g.strokeStyle=bd; rr(g,4,4,cw-8,ch-8,12); g.stroke();
-  g.fillStyle=fg; g.textAlign='center'; g.textBaseline='middle';
-  g.font='bold '+Math.round(ch*0.5)+'px "Microsoft YaHei","PingFang SC","Hiragino Sans GB",sans-serif';
-  g.fillText(text,cw/2,ch/2+2);
-  var tex=new THREE.CanvasTexture(cv); tex.encoding=THREE.sRGBEncoding; tex.anisotropy=8;
-  var p=new THREE.Mesh(new THREE.PlaneGeometry(w*0.97,h*0.88),
-    new THREE.MeshStandardMaterial({map:tex,roughness:.55,metalness:.08,flatShading:true}));
+  var cw=256, ch=Math.max(64,Math.round(cw*h/w));
+  var pk=text+'|'+cw+'|'+ch+'|'+bg+'|'+fg+'|'+bd;
+  var pm=_plateCache[pk];
+  if(!pm){
+    var cv=document.createElement('canvas'); cv.width=cw; cv.height=ch;
+    var g=cv.getContext('2d');
+    rr(g,4,4,cw-8,ch-8,12); g.fillStyle=bg; g.fill();
+    g.lineWidth=8; g.strokeStyle=bd; rr(g,4,4,cw-8,ch-8,12); g.stroke();
+    g.fillStyle=fg; g.textAlign='center'; g.textBaseline='middle';
+    g.font='bold '+Math.round(ch*0.5)+'px "Microsoft YaHei","PingFang SC","Hiragino Sans GB",sans-serif';
+    g.fillText(text,cw/2,ch/2+2);
+    var tex=new THREE.CanvasTexture(cv); tex.encoding=THREE.sRGBEncoding; tex.anisotropy=8;
+    pm=new THREE.MeshStandardMaterial({map:tex,roughness:.55,metalness:.08,flatShading:true});
+    _plateCache[pk]=pm;
+  }
+  var p=new THREE.Mesh(new THREE.PlaneGeometry(w*0.97,h*0.88),pm);
   p.position.z=0.026;
   var back=box(w,h,0.03,o.backMat||M.woodD);
   var gr=grp(); gr.add(back); gr.add(p);
@@ -435,8 +441,8 @@ function balcony(w,mat){
 function acUnit(){
   var g=grp();
   g.add(box(0.16,0.11,0.13,std('#cfd4d8',{rough:.6,metal:.2}),0,0.055,0));
-  g.add(box(0.02,0.09,0.11,M.inkD,0.075,0.055,0));
-  var fan=cyl(0.035,0.035,0.012,10,M.inkD,-0.03,0.055,0.066);
+  g.add(box(0.02,0.09,0.11,M.ink,0.075,0.055,0));
+  var fan=cyl(0.035,0.035,0.012,10,M.ink,-0.03,0.055,0.066);
   fan.rotation.x=PI/2; g.add(fan);
   return g;
 }
@@ -457,7 +463,7 @@ function waterTank(){
 /* 霓虹招牌（闪烁），col 为霓虹色，ph 为闪烁相位 */
 function neonSign(w,h,col,ph){
   var g=grp();
-  g.add(box(w,h,0.035,M.inkD));
+  g.add(box(w,h,0.035,M.ink));
   var nm=std(col,{rough:.3,emissive:col,ei:1.1});
   g.add(box(w*0.66,h*0.42,0.02,nm,0,0,0.025));
   anim(g,function(t){
@@ -471,7 +477,7 @@ function neonSign(w,h,col,ph){
 function bulbString(w,n){
   var g=grp();
   var cols=['#ffd23c','#ff6b6b','#3fae6e','#3fa0ff'];
-  g.add(box(w,0.008,0.008,M.inkD,0,0,0));
+  g.add(box(w,0.008,0.008,M.ink,0,0,0));
   for(var i=0;i<n;i++){
     var u=i/(n-1), x=-w/2+w*u;
     var sag=sin(u*PI)*0.07;
@@ -1574,8 +1580,8 @@ function createPoliceCar(){
     if(s[0]<0) st.rotation.y=PI;
     st.position.set(-0.02,0.2,0.163*s[0]); g.add(st);
   });
-  g.add(box(0.03,0.03,0.02,M.inkD, 0.18,0.3, 0.145));
-  g.add(box(0.03,0.03,0.02,M.inkD, 0.18,0.3,-0.145));
+  g.add(box(0.03,0.03,0.02,M.ink, 0.18,0.3, 0.145));
+  g.add(box(0.03,0.03,0.02,M.ink, 0.18,0.3,-0.145));
   return g;
 }
 
@@ -1647,8 +1653,8 @@ function createTaxi(){
   ts.position.set(-0.03,0.343,0.015); g.add(ts);
   var ts2=textPlate('TAXI',0.1,0.038,{bg:'#1c1c1c',fg:'#ffd23c',border:'#ffd23c'});
   ts2.rotation.y=PI; ts2.position.set(-0.03,0.343,-0.015); g.add(ts2);
-  g.add(box(0.03,0.03,0.02,M.inkD, 0.18,0.3, 0.145));
-  g.add(box(0.03,0.03,0.02,M.inkD, 0.18,0.3,-0.145));
+  g.add(box(0.03,0.03,0.02,M.ink, 0.18,0.3, 0.145));
+  g.add(box(0.03,0.03,0.02,M.ink, 0.18,0.3,-0.145));
   anim(g,function(t){ g.position.y=sin(t*2.4)*0.006; });
   return g;
 }
@@ -1706,9 +1712,9 @@ function createDemolitionOrder(){
   var paperD=std('#c07830',{rough:.75});
   /* 卷轴辊 */
   var roll=cyl(0.05,0.05,0.5,12,paperD,-0.15,0.06,0);
-  roll.rotation.z=PI/2; g.add(roll);
+  roll.rotation.x=PI/2; g.add(roll);
   [[-0.15,0.245],[-0.15,-0.245]].forEach(function(px){
-    var cap=cyl(0.052,0.052,0.02,12,M.woodD,px[1],0.06,px[0]);
+    var cap=cyl(0.052,0.052,0.02,12,M.woodD,px[0],0.06,px[1]);
     cap.rotation.x=PI/2; g.add(cap);
   });
   /* 半展卷筒（弧形纸面） */
@@ -1868,6 +1874,7 @@ function charBase(o){
     var gm=std(o.glowEye,{rough:.3,emissive:o.glowEye,ei:1.5});
     headG.add(sph(0.036,6,gm, 0.105,0.3,0.255));
     headG.add(sph(0.036,6,gm,-0.105,0.3,0.255));
+    g.userData.glowEyes=[gm];
   } else if(!o.noFace){
     var em=std('#ffffff',{rough:.4});
     headG.add(sph(0.048,6,em, 0.105,0.3,0.235));

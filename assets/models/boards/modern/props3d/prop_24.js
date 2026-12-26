@@ -80,14 +80,14 @@ function texFuzz() { /* 草地：深浅草斑 + 草丝短线 + 踩踏土斑 + �
   for (i = 0; i < 8; i++) { g.fillStyle = 'rgba(150,132,104,0.16)'; g.beginPath(); g.arc(R() * S, R() * S, 5 + R() * 9, 0, PI * 2); g.fill(); }
   for (i = 0; i < 40; i++) { g.fillStyle = 'rgba(255,255,240,0.28)'; g.fillRect(R() * S, R() * S, 1.5, 1.5); }
   return (_t.f = TX(c)); }
-function texWater(fresh) { /* 湖面烟雨：长波亮纹 + 细碎暗波 + 雾气白斑 + 闪点；fresh=每实例新建（供 offset 漂移） */
-  if (!fresh && _t.a) return _t.a; var S = 128, c = cv(S, S), g = c.getContext('2d'), R = lcg(2405), i;
+function texWater() { /* 湖面烟雨：长波亮纹 + 细碎暗波 + 雾气白斑 + 闪点（缓存共享避免重复建纹理泄漏） */
+  if (_t.a) return _t.a; var S = 128, c = cv(S, S), g = c.getContext('2d'), R = lcg(2405), i;
   g.fillStyle = '#e0e8e8'; g.fillRect(0, 0, S, S);
   for (i = 0; i < 44; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.12 + R() * 0.16).toFixed(3) + ')'; g.fillRect(R() * S, R() * S, 14 + R() * 36, 1.6); }
   for (i = 0; i < 56; i++) { g.fillStyle = 'rgba(46,66,66,0.12)'; g.fillRect(R() * S, R() * S, 6 + R() * 16, 1.2); }
   for (i = 0; i < 7; i++) { g.fillStyle = 'rgba(255,255,255,0.1)'; g.beginPath(); g.arc(R() * S, R() * S, 10 + R() * 18, 0, PI * 2); g.fill(); }
   for (i = 0; i < 22; i++) { g.fillStyle = 'rgba(255,255,255,0.36)'; g.fillRect(R() * S, R() * S, 1.6, 1.6); }
-  var t = TX(c); if (!fresh) _t.a = t; return t; }
+  return (_t.a = TX(c)); }
 function texWood() { /* 木板：分缝（落影+板口高光）+ 木纹丝 + 节疤 */
   if (_t.o) return _t.o; var S = 128, c = cv(S, S), g = c.getContext('2d'), R = lcg(2407), y, i, yy;
   g.fillStyle = '#d8c9b4'; g.fillRect(0, 0, S, S);
@@ -278,7 +278,7 @@ function build(L) {
   EX(A.stone, arch(BH, 0.15, -0.08, 0.05, 0.45, 0.25, 0.1), 0.34, BX - sn * 0.17, 0, BZ - cs * 0.17, RY);
   for (k = 0; k <= 12; k++) { t = -BH + k * (2 * BH / 12); var wx = BX + cs * t, wz = BZ - sn * t, yt = bf(t);
     for (e = -1; e <= 1; e += 2) { B(A.rail, 0.022, 0.075, 0.022, wx + sn * e * 0.155, yt + 0.0375, wz + cs * e * 0.155);
-      if (k < 12) { var t2 = t + 2 * BH / 12, pit = Math.atan2(bf(t2) - yt, 2 * BH / 12), mx = wx + cs * BH / 12, mz = wz - sn * BH / 12;
+      if (k < 12) { var t2 = t + 2 * BH / 12, pit = Math.atan2(bf(t2) - yt, 2 * BH / 12); mx = wx + cs * BH / 12; mz = wz - sn * BH / 12;
         BR(A.rail, 2 * BH / 12 + 0.01, 0.016, 0.02, mx + sn * e * 0.155, yt + 0.083 + (bf(t2) - yt) / 2, mz + cs * e * 0.155, pit, RY);
         BR(A.rail, 2 * BH / 12 + 0.01, 0.014, 0.026, mx + sn * e * 0.155, yt + 0.01 + (bf(t2) - yt) / 2, mz + cs * e * 0.155, pit, RY); } } }
   for (e = -1; e <= 1; e += 2) for (f = -1; f <= 1; f += 2) { var te = f * BH, we = BX + cs * te, ze = BZ - sn * te;

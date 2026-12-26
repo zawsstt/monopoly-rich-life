@@ -96,11 +96,18 @@ function STALL(f, x, z, ca) {                                      /* 庙市摊�
   BX(f.U, 0.24, 0.035, 0.15, x, 0.27, z, V('#7a5a38')); BX(f.U, 0.024, 0.14, 0.024, x - 0.1, 0.19, z, V('#5f452c')); BX(f.U, 0.024, 0.14, 0.024, x + 0.1, 0.19, z, V('#5f452c'));
   BX(f.A, 0.09, 0.05, 0.07, x - 0.05, 0.315, z, V(P.awnW)); BX(f.A, 0.07, 0.045, 0.06, x + 0.06, 0.31, z, ca);
   BX(f.U, 0.02, 0.28, 0.02, x, 0.36, z, V('#5f452c')); CY(f.A, 8, 0.005, 0.17, 0.44, 0.53, x, z, ca); }
-function PLATE(txt, w, h, bg, fg, bd) { var cv = document.createElement('canvas'); cv.width = 256; cv.height = 128; var g = cv.getContext('2d');
-  g.fillStyle = bg; g.fillRect(0, 0, 256, 128); g.strokeStyle = bd; g.lineWidth = 10; g.strokeRect(10, 10, 236, 108);
-  g.fillStyle = fg; g.font = 'bold 84px "Microsoft YaHei","SimHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, 128, 68);
-  var t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding;
-  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: t, roughness: 0.5, emissive: C(fg), emissiveMap: t, emissiveIntensity: 0.3 })); }
+var _plateCache9m = {};
+function PLATE(txt, w, h, bg, fg, bd) {
+  var k = txt + '|' + bg + '|' + fg + '|' + bd, m = _plateCache9m[k];
+  if (!m) {
+    var cv = document.createElement('canvas'); cv.width = 256; cv.height = 128; var g = cv.getContext('2d');
+    g.fillStyle = bg; g.fillRect(0, 0, 256, 128); g.strokeStyle = bd; g.lineWidth = 10; g.strokeRect(10, 10, 236, 108);
+    g.fillStyle = fg; g.font = 'bold 84px "Microsoft YaHei","SimHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, 128, 68);
+    var t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding;
+    m = _plateCache9m[k] = new THREE.MeshStandardMaterial({ map: t, roughness: 0.5, emissive: C(fg), emissiveMap: t, emissiveIntensity: 0.3 });
+  }
+  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
+}
 function BUILD(f, g) { for (var k in f.b) { var u = f.b[k]; if (!u.nv) continue;
     var geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(u.p, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(u.n, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(u.u, 2));

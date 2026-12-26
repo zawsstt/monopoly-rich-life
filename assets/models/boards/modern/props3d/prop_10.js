@@ -53,10 +53,17 @@ function CY(u, n, rt, rb, y0, y1, x, z, col) { for (var i = 0; i < n; i++) { var
 function SP(u, n, r, x, y, z, col, half) { var R = half ? 2 : 3, base = half ? 0 : -PI / 2, span = half ? PI / 2 : PI;
   for (var j = 0; j < R; j++) { var p0 = base + j / R * span, p1 = base + (j + 1) / R * span, w0 = Co(p0) * r, w1 = Co(p1) * r, y0 = y + S(p0) * r, y1 = y + S(p1) * r;
     for (var i = 0; i < n; i++) { var a0 = i / n * 2 * PI, a1 = (i + 1) / n * 2 * PI; QAD(u, [x + Co(a0) * w0, y0, z + S(a0) * w0], [x + Co(a1) * w0, y0, z + S(a1) * w0], [x + Co(a1) * w1, y1, z + S(a1) * w1], [x + Co(a0) * w1, y1, z + S(a0) * w1], col); } } }
-function VSIGN(txt, w, h, bg, fg) { var cv = document.createElement('canvas'); cv.width = 96; cv.height = 256; var g = cv.getContext('2d');
-  g.fillStyle = bg; g.fillRect(0, 0, 96, 256); g.strokeStyle = fg; g.lineWidth = 6; g.strokeRect(6, 6, 84, 244); g.fillStyle = fg; g.font = 'bold 60px "Microsoft YaHei","SimHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  for (var i = 0; i < txt.length; i++) g.fillText(txt[i], 48, 48 + i * 80); var t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding;
-  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: t, roughness: 0.5, emissive: C(fg), emissiveMap: t, emissiveIntensity: 0.35 })); }
+var _vsignCache10m = {};
+function VSIGN(txt, w, h, bg, fg) {
+  var k = txt + '|' + bg + '|' + fg, m = _vsignCache10m[k];
+  if (!m) {
+    var cv = document.createElement('canvas'); cv.width = 96; cv.height = 256; var g = cv.getContext('2d');
+    g.fillStyle = bg; g.fillRect(0, 0, 96, 256); g.strokeStyle = fg; g.lineWidth = 6; g.strokeRect(6, 6, 84, 244); g.fillStyle = fg; g.font = 'bold 60px "Microsoft YaHei","SimHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (var i = 0; i < txt.length; i++) g.fillText(txt[i], 48, 48 + i * 80); var t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding;
+    m = _vsignCache10m[k] = new THREE.MeshStandardMaterial({ map: t, roughness: 0.5, emissive: C(fg), emissiveMap: t, emissiveIntensity: 0.35 });
+  }
+  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
+}
 function BUILD(f, g) { for (var k in f.b) { var u = f.b[k]; if (!u.nv) continue;
     var geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(u.p, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(u.n, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(u.u, 2)); geo.setAttribute('color', new THREE.Float32BufferAttribute(u.c, 3)); geo.setIndex(u.i);

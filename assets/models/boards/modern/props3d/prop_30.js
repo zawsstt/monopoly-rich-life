@@ -81,22 +81,24 @@ function tGlass(h) { /* 幕墙：分格暗线+随机亮暗窗格+竖向高光 */
   g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(44, 0, 5, S);
   return (_t[k] = TX(c));
 }
-function tWater() { /* 灯光秀水面（每实例新建供 offset 漂移）：浅青底+波光长纹+白色碎波 */
+function tWater() { /* 灯光秀水面（缓存共享）：浅青底+波光长纹+白色碎波 */
+  if (_t.w) return _t.w;
   var S = 128, c = cv(S, S), g = c.getContext('2d'), R = lcg(1394), i, j;
   g.fillStyle = '#9adcec'; g.fillRect(0, 0, S, S);
   for (i = 0; i < 8; i++) { g.strokeStyle = 'rgba(255,255,255,0.4)'; g.lineWidth = 2; g.beginPath();
     for (j = 0; j <= 8; j++) { var x = j * 16, y = i * 17 + 6 * Math.sin(j * 1.2 + i); if (j) g.lineTo(x, y); else g.moveTo(x, y); } g.stroke(); }
   for (i = 0; i < 24; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.2 + R() * 0.3).toFixed(2) + ')'; g.fillRect(R() * S, R() * S, 3 + R() * 6, 1.5); }
   for (i = 0; i < 5; i++) { g.fillStyle = 'rgba(40,120,150,0.16)'; g.fillRect(R() * S, R() * S, 10 + R() * 10, 4 + R() * 5); }
-  return TX(c);
+  return (_t.w = TX(c));
 }
-function texLED() { /* 灯光秀大屏（每实例新建）：品红/紫/青渐变+扫描线+高亮字幕条 */
+function texLED() { /* 灯光秀大屏（缓存共享）：品红/紫/青渐变+扫描线+高亮字幕条 */
+  if (_t.led) return _t.led;
   var c = cv(128, 64), g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 128, 64), i;
   gr.addColorStop(0, '#ff4e9b'); gr.addColorStop(0.5, '#7a4ee8'); gr.addColorStop(1, '#3fc6ff');
   g.fillStyle = gr; g.fillRect(0, 0, 128, 64);
   for (i = 0; i < 64; i += 4) { g.fillStyle = 'rgba(0,0,30,0.12)'; g.fillRect(0, i, 128, 1); }
   g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(10, 14, 34, 8); g.fillRect(58, 36, 46, 8);
-  return TX(c);
+  return (_t.led = TX(c));
 }
 function tPlq() { /* 「大唐不夜城」鎏金匾：黑底金字金框 */
   if (_t.q) return _t.q; var c = cv(128, 32), g = c.getContext('2d');

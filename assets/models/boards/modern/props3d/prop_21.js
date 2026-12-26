@@ -75,7 +75,7 @@ function texBan() { /* 「水岸」茶幌：垂幡底+金边+竖排字（map 与
   g.strokeStyle = '#e0bc74'; g.lineWidth = 5; g.strokeRect(6, 8, 52, 240);
   g.fillStyle = '#f5e6c8'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 84px "Microsoft YaHei",serif'; g.fillText('水', 32, 76); g.fillText('岸', 32, 182);
   return (_t.b = TX(c)); }
-function signTex(txt, bg, fg) { var c = cv(256, 64), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 256, 64); g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(0, 0, 256, 20); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",serif'; g.fillText(txt, 128, 34); return TX(c); }
+function signTex(txt, bg, fg) { var k = 's:' + txt + '|' + bg + '|' + fg; if (_t[k]) return _t[k]; var c = cv(256, 64), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 256, 64); g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(0, 0, 256, 20); g.strokeStyle = fg; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 40px "Microsoft YaHei",serif'; g.fillText(txt, 128, 34); return (_t[k] = TX(c)); }
 /* ---- 手写合并构建器：同材质几何收集 → 单一 BufferGeometry/Mesh；W = boxUV 世界尺寸烘焙（per=纹理世界周期） ---- */
 var BK;
 function xf(g, x, y, z, rx, ry, rz, sx, sy, sz) { g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x || 0, y || 0, z || 0), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)), new THREE.Vector3(sx || 1, sy || 1, sz || 1))); return g; }
