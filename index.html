@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>富贵人生</title>
 <link rel="icon" href="assets/img/ico_coin.png?v=46">
-<link rel="stylesheet" href="css/style.css?v=69">
+<link rel="stylesheet" href="css/style.css?v=70">
 <script>
 /* 最早的错误收集器：在任何游戏脚本之前挂载 */
 window.__errs = [];
@@ -94,19 +94,22 @@ window.A = SB.asset;
 /* 静态 <img data-src> 重写：插入即赋 CDN 地址，失败回落本地（一次性）。
  * 只映射素材域；js/src 代码与页面同源加载，不经 CDN。 */
 (function () {
-  function ok(el) { el.dataset.cdnDone = '1'; }
   function fail(el) {
     if (el.dataset.cdnDone === '1') return;
     el.dataset.cdnDone = '1';
-    if (el.getAttribute('src') !== el.dataset.src) el.src = el.dataset.src;   /* CDN 失败 → 本地副本 */
+    if (el.getAttribute('src') !== el.dataset.src) {
+      if (window.SB) SB.degrade();
+      el.src = el.dataset.src;   /* CDN 失败 → 本地副本 */
+    }
   }
   function wire(el) {
-    if (!el || el.dataset.src === undefined || el.dataset.cdnDone) return;
+    if (!el || el.dataset.src === undefined || el.dataset.cdnWired === '1') return;
+    el.dataset.cdnWired = '1';
     var p = el.dataset.src;
-    if (!/^(assets|gongyi_movie)\//.test(p)) { el.src = p; ok(el); return; }
+    if (!/^(assets|gongyi_movie)\//.test(p)) { el.dataset.cdnDone = '1'; el.src = p; return; }
+    el.onload = function () { el.dataset.cdnDone = '1'; el.onload = null; el.onerror = null; };
     el.onerror = function () { fail(el); el.onerror = null; };
     el.src = SB.asset(p);
-    ok(el);
   }
   function scan(node) {
     if (!node) return;
@@ -116,13 +119,18 @@ window.A = SB.asset;
       for (var i = 0; i < imgs.length; i++) wire(imgs[i]);
     }
   }
-  new MutationObserver(function (muts) {
+  var imgObs = new MutationObserver(function (muts) {
     for (var i = 0; i < muts.length; i++) {
       var m = muts[i];
       for (var j = 0; j < m.addedNodes.length; j++) scan(m.addedNodes[j]);
       if (m.type === 'attributes') wire(m.target);
     }
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-src'] });
+  });
+  imgObs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-src'] });
+  window.__stopImgObserver = function () {
+    scan(document.body);
+    if (imgObs) { imgObs.disconnect(); imgObs = null; }
+  };
 })();
 
 /* CSS 背景素材走 CDN：style.css 中 --url-* 变量默认本地，此处覆盖 */
@@ -146,7 +154,7 @@ img[data-src][src] { transition: opacity .35s ease; }
 </head>
 <body>
 <!-- 竖屏门禁：本作只支持横屏。触摸设备竖屏时由 main.js 加 body.portrait-gate 显示此层，横屏后自动消失 -->
-<div id="rotate-gate" aria-hidden="true">
+<div id="rotate-gate" role="dialog" aria-modal="true" aria-label="请横屏游玩" aria-hidden="true">
   <div class="rg-box">
     <div class="rg-phone"><i class="rg-screen"></i><i class="rg-home"></i></div>
     <div class="rg-t">请横屏游玩</div>
@@ -187,11 +195,6 @@ img[data-src][src] { transition: opacity .35s ease; }
   animation:bbrot 0.9s linear infinite;transform:translateZ(0)}
 @keyframes bbrot{to{transform:rotate(360deg)}}
 #board-boot .bb-txt{color:#ffe9a8;font:700 15px "Microsoft YaHei",sans-serif;letter-spacing:3px}
-#bgm-hint{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:900;display:none;align-items:center;gap:8px;
-  background:rgba(8,24,16,.88);border:1px solid rgba(240,180,41,.45);border-radius:999px;padding:9px 18px;
-  color:#ffe9a8;font:700 13px "Microsoft YaHei",sans-serif;letter-spacing:1px;box-shadow:0 6px 20px rgba(0,0,0,.4);
-  animation:bmghint 1.6s ease-in-out infinite}
-@keyframes bmghint{0%,100%{opacity:.72}50%{opacity:1}}
 </style>
 <script>
 window.showBoardBoot = function () { var b = document.getElementById("board-boot"); if (b) b.style.display = "flex"; };
@@ -209,12 +212,23 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
 <!-- ========== 开始界面 ========== -->
 <div id="start-screen">
   <div class="ss-frame" aria-hidden="true"><i></i><i></i></div>
+  <div id="ss-audio" class="ss-audio" role="group" aria-label="音量与静音设置">
+    <div class="ss-aud-item">
+      <button id="ss-sfx-btn" class="ss-aud-btn" type="button" title="系统音效开关（快捷键 M）" aria-label="系统音效开关" aria-pressed="true">🔊</button>
+      <input id="ss-sfx-vol" class="ss-vol" type="range" min="0" max="100" value="90" aria-label="系统音效音量">
+    </div>
+    <div class="ss-aud-item">
+      <button id="ss-bgm-btn" class="ss-aud-btn" type="button" title="游戏音乐开关" aria-label="游戏音乐开关" aria-pressed="true">🎵</button>
+      <input id="ss-bgm-vol" class="ss-vol" type="range" min="0" max="100" value="35" aria-label="游戏音乐音量">
+    </div>
+  </div>
   <div class="hero">
     <img class="hero-logo" data-src="assets/img/logo_title.svg?v=41" alt="富贵人生 WEB 版" draggable="false">
   </div>
 
   <div class="ss-sect"><i></i><span>选 择 你 的 角 色</span><i></i></div>
-  <div id="char-grid"></div>
+  <div id="char-grid" role="radiogroup" aria-label="选择你的角色"></div>
+  <div id="char-desc-bar" class="char-desc-bar" aria-live="polite"></div>
 
   <div class="opts">
     <div class="opts-tab">对 局 设 置</div>
@@ -273,7 +287,7 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
     <p class="wl-sub">骰子落定，命运轮盘开始转动。<span>赚到第一桶金，买下第一块地，让财神爷对你刮目相看。</span></p>
   </div>
 
-  <div id="net-lobby" class="hidden">
+  <div id="net-lobby" class="hidden" role="dialog" aria-modal="true" aria-label="联机对战">
     <div class="net-box" id="net-chooser">
       <div class="net-title">🌐 联机对战</div>
       <div class="net-hint">WebRTC 直连对战：信令走自家 Supabase（supa-rtc），创建房间后把房间码发给朋友即可。</div>
@@ -285,8 +299,14 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
     </div>
     <div class="net-box hidden" id="net-host-box">
       <div class="net-title">🏠 房间已创建</div>
-      <div class="net-code" id="net-code">·····</div>
-      <div class="net-hint">把房间码告诉朋友，朋友在「联机对战 → 加入房间」输入即可。</div>
+      <div class="net-code-row">
+        <div class="net-code" id="net-code" title="点击可选中房间码">·····</div>
+        <div class="net-copy-btns">
+          <button id="net-copy-code" class="btn btn-ghost btn-mini" type="button" title="复制 5 位房间码">📋 复制房间码</button>
+          <button id="net-copy-link" class="btn btn-ghost btn-mini" type="button" title="复制直达邀请链接">🔗 复制链接</button>
+        </div>
+      </div>
+      <div class="net-hint">把房间码或邀请链接发给朋友，朋友打开即可加入。</div>
       <div id="net-guests" class="net-guests"><div class="net-hint">等待玩家加入…</div></div>
       <div class="net-actions center">
         <button id="net-launch" class="btn btn-primary">开始对局（空位补 AI）</button>
@@ -313,6 +333,7 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
     <div class="hud-chips">
       <div id="hud-round">第 1 / 30 回合</div>
       <div id="hud-season" style="display:none"></div>
+      <button id="hud-me" class="hud-me hidden" type="button" title="点击打开玩家面板与道具" aria-label="我的现金与道具"></button>
     </div>
     <div id="news-ticker" class="idle" aria-live="polite">
       <span class="nt-tag"><i></i>快报</span>
@@ -320,13 +341,17 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
       <span class="nt-q" id="nt-q"></span>
     </div>
     <div class="tb-actions">
-      <button id="btn-speed" class="tb-btn tb-speed" title="游戏速度">1×</button>
-      <button id="btn-sound" class="tb-btn tb-ico" title="系统音效开关（骰子/事件等）">🔊</button>
-      <button id="btn-bgm" class="tb-btn tb-ico" title="游戏音乐开关" style="opacity:1">🎵</button>
+      <button id="btn-speed" class="tb-btn tb-speed" type="button" title="游戏速度">1×</button>
+      <button id="btn-sound" class="tb-btn tb-ico" type="button" title="系统音效开关（快捷键 M）" aria-label="系统音效开关" aria-pressed="true">🔊</button>
+      <button id="btn-bgm" class="tb-btn tb-ico" type="button" title="游戏音乐开关" aria-label="游戏音乐开关" aria-pressed="true">🎵</button>
       <span class="tb-sep"></span>
-      <button id="btn-rules" class="tb-btn">📖 规则</button>
-      <button id="btn-restart" class="tb-btn">🔄 重开</button>
-      <button id="btn-menu" class="tb-btn">🏠 主菜单</button>
+      <button id="tb-more" class="tb-btn tb-more" type="button" title="更多菜单" aria-label="更多菜单" aria-expanded="false">☰</button>
+      <div id="tb-menu-group" class="tb-menu-group">
+        <button id="btn-rules" class="tb-btn" type="button">📖 规则</button>
+        <button id="btn-resign" class="tb-btn tb-resign hidden" type="button" title="主动认输，按破产结算">🏳️ 认输</button>
+        <button id="btn-restart" class="tb-btn" type="button">🔄 重开</button>
+        <button id="btn-menu" class="tb-btn" type="button">🏠 主菜单</button>
+      </div>
     </div>
   </header>
 
@@ -335,7 +360,7 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
       <div id="table-decor" aria-hidden="true">
         <img data-src="assets/img/block.png" style="--x:3.5%;--y:14%;--r:-22deg;--s:.8">
         <img data-src="assets/img/dice5.png" style="--x:95.5%;--y:10%;--r:16deg;--s:1">
-        <img data-src="assets/img/ico_coin.png" style="--x:96.5%;--y:80%;--r:24deg;--s:.9">
+        <img data-src="assets/img/ico_coin.png?v=46" style="--x:96.5%;--y:80%;--r:24deg;--s:.9">
         <img data-src="assets/img/ico_coin2.png" style="--x:2.5%;--y:84%;--r:-12deg;--s:.7">
         <img data-src="assets/img/deck_destiny.png" style="--x:4.5%;--y:48%;--r:-28deg;--s:.55">
         <img data-src="assets/img/dice2.png" style="--x:94.5%;--y:54%;--r:38deg;--s:.8">
@@ -347,7 +372,7 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
           <div id="splash"></div>
           <div class="bc-block bc-brand">
             <div class="bc-logo"><img data-src="assets/img/logo_title.svg?v=41" alt="富贵人生" draggable="false"></div>
-            <div class="pot-chip"><img data-src="assets/img/ico_coin.png" alt=""><div>奖池 <b id="pot-value">$0</b></div></div>
+            <div class="pot-chip"><img data-src="assets/img/ico_coin.png?v=46" alt=""><div>奖池 <b id="pot-value">$0</b></div></div>
           </div>
           <div class="bc-block bc-action">
             <div id="center-status">准备开始…</div>
@@ -383,120 +408,121 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
      脚本标签为 type="text/plain" data-src，由下方加载器按文档顺序执行；data-size 为字节数（进度权重），由 tools_patch_boot_loader.py 生成。 ===== -->
 <script type="text/plain" data-src="js/lib/three.min.js?v=46" data-size="607784"></script>
 <script type="text/plain" data-src="js/lib/GLTFLoader.js?v=1" data-size="103311"></script>
-<script type="text/plain" data-src="src/data.js?v=57" data-size="24291"></script>
-<script type="text/plain" data-src="src/sfx.js?v=69" data-size="9732"></script>
-<script type="text/plain" data-src="src/bgm.js?v=68" data-size="7142"></script>
-<script type="text/plain" data-src="src/ai.js?v=53" data-size="12389"></script>
-<script type="text/plain" data-src="src/game.js?v=58" data-size="66579"></script>
-<script type="text/plain" data-src="src/career.js?v=51" data-size="43455"></script>
-<script type="text/plain" data-src="src/uix.js?v=58" data-size="134456"></script>
-<script type="text/plain" data-src="src/supa-rtc.js?v=55" data-size="6536"></script>
-<script type="text/plain" data-src="src/net.js?v=66" data-size="25221"></script>
-<script type="text/plain" data-src="assets/models/buildAnim3d.js?v=22" data-size="53422"></script>
-<script type="text/plain" data-src="src/view3d.js?v=78" data-size="161220"></script>
-<script type="text/plain" data-src="src/buildings3d.js?v=46" data-size="93387"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_6.js?v=46" data-size="61031"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_3.js?v=46" data-size="50225"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_1.js?v=46" data-size="51550"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_8.js?v=46" data-size="63693"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_9.js?v=46" data-size="57437"></script>
+<script type="text/plain" data-src="src/data.js?v=58" data-size="25116"></script>
+<script type="text/plain" data-src="src/sfx.js?v=70" data-size="12056"></script>
+<script type="text/plain" data-src="src/bgm.js?v=69" data-size="12070"></script>
+<script type="text/plain" data-src="src/ai.js?v=54" data-size="21810"></script>
+<script type="text/plain" data-src="src/game.js?v=59" data-size="80135"></script>
+<script type="text/plain" data-src="src/career.js?v=52" data-size="51709"></script>
+<script type="text/plain" data-src="src/uix.js?v=59" data-size="168893"></script>
+<script type="text/plain" data-src="src/supa-rtc.js?v=56" data-size="10920"></script>
+<script type="text/plain" data-src="src/net.js?v=68" data-size="48154"></script>
+<script type="text/plain" data-src="assets/models/buildAnim3d.js?v=23" data-size="36940"></script>
+<script type="text/plain" data-src="src/view3d.js?v=79" data-size="163797"></script>
+<script type="text/plain" data-src="src/buildings3d.js?v=47" data-size="93604"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_6.js?v=47" data-size="61329"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_3.js?v=46" data-size="51095"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_1.js?v=47" data-size="51546"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_8.js?v=47" data-size="63853"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_9.js?v=47" data-size="57599"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_13.js?v=46" data-size="57025"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_14.js?v=46" data-size="52917"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_10.js?v=46" data-size="55446"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_18.js?v=46" data-size="51718"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_10.js?v=47" data-size="55547"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_18.js?v=47" data-size="51720"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_16.js?v=46" data-size="54476"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_23.js?v=46" data-size="59867"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_19.js?v=46" data-size="55100"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_26.js?v=46" data-size="61490"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_24.js?v=46" data-size="62404"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_28.js?v=46" data-size="53654"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_21.js?v=46" data-size="55833"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_28.js?v=46" data-size="54619"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_21.js?v=46" data-size="56933"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_33.js?v=46" data-size="52826"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_30.js?v=46" data-size="52603"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_36.js?v=46" data-size="60889"></script>
 <script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_34.js?v=46" data-size="62498"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_39.js?v=46" data-size="57044"></script>
-<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_38.js?v=46" data-size="59850"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_39.js?v=47" data-size="57056"></script>
+<script type="text/plain" data-btheme="classic" data-src="assets/models/props3d/prop_38.js?v=47" data-size="60933"></script>
 <script type="text/plain" data-src="assets/models/specials3d/tile12_jail.js?v=46" data-size="36994"></script>
 <script type="text/plain" data-src="assets/models/specials3d/police_car.js?v=46" data-size="29333"></script>
 <script type="text/plain" data-src="assets/models/specials3d/tile15_station.js?v=46" data-size="58324"></script>
 <script type="text/plain" data-src="assets/models/specials3d/jet.js?v=46" data-size="30274"></script>
 <script type="text/plain" data-src="assets/models/specials3d/roadblock.js?v=46" data-size="22704"></script>
-<script type="text/plain" data-src="assets/models/specials3d/environment.js?v=48" data-size="74278"></script>
-<script type="text/plain" data-src="assets/models/specials3d/tile5_station.js?v=47" data-size="29550"></script>
-<script type="text/plain" data-src="assets/models/specials3d/tile25_harbor.js?v=47" data-size="29144"></script>
-<script type="text/plain" data-src="assets/models/specials3d/tile29_water.js?v=47" data-size="21299"></script>
+<script type="text/plain" data-src="assets/models/specials3d/environment.js?v=49" data-size="74788"></script>
+<script type="text/plain" data-src="assets/models/specials3d/tile5_station.js?v=47" data-size="30104"></script>
+<script type="text/plain" data-src="assets/models/specials3d/tile25_harbor.js?v=47" data-size="29656"></script>
+<script type="text/plain" data-src="assets/models/specials3d/tile29_water.js?v=47" data-size="21650"></script>
 <script type="text/plain" data-src="assets/models/specials3d/tile11_power.js?v=47" data-size="21454"></script>
 <script type="text/plain" data-src="assets/models/specials3d/taxi.js?v=47" data-size="28538"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_1.js?v=54" data-size="73767"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_3.js?v=54" data-size="54685"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_1.js?v=55" data-size="74012"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_3.js?v=55" data-size="54942"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_6.js?v=55" data-size="24271"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_8.js?v=54" data-size="36010"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_9.js?v=54" data-size="24760"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_10.js?v=54" data-size="26251"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_13.js?v=54" data-size="25852"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_14.js?v=54" data-size="23905"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_9.js?v=55" data-size="24910"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_10.js?v=55" data-size="26391"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_13.js?v=55" data-size="26241"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_14.js?v=55" data-size="24106"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_16.js?v=54" data-size="32741"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_18.js?v=54" data-size="28769"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_19.js?v=57" data-size="42405"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_21.js?v=54" data-size="32383"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_23.js?v=56" data-size="33172"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_24.js?v=56" data-size="35815"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_26.js?v=56" data-size="33783"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_19.js?v=58" data-size="42482"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_21.js?v=55" data-size="32460"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_23.js?v=57" data-size="33287"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_24.js?v=57" data-size="35774"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_26.js?v=57" data-size="33947"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_28.js?v=56" data-size="33328"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_30.js?v=56" data-size="30938"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_30.js?v=57" data-size="30989"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_33.js?v=59" data-size="42981"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_34.js?v=57" data-size="29454"></script>
 <script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_36.js?v=64" data-size="48177"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_38.js?v=63" data-size="36328"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_39.js?v=61" data-size="46491"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile5_station.js?v=58" data-size="44549"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile15_hsr_station.js?v=60" data-size="47759"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile25_ferry_harbor.js?v=1" data-size="43154"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile37_airport.js?v=62" data-size="58282"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile22_shop.js?v=65" data-size="46619"></script>
-<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile32_gate.js?v=65" data-size="49062"></script>
-<script type="text/plain" data-src="assets/models/specials3d/tile37_airport.js?v=47" data-size="23741"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_38.js?v=64" data-size="36477"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/props3d/prop_39.js?v=62" data-size="46611"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile5_station.js?v=59" data-size="44794"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile15_hsr_station.js?v=61" data-size="48637"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile25_ferry_harbor.js?v=2" data-size="43247"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile37_airport.js?v=63" data-size="58453"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile22_shop.js?v=65" data-size="47431"></script>
+<script type="text/plain" data-btheme="modern" data-src="assets/models/boards/modern/specials3d/tile32_gate.js?v=66" data-size="49266"></script>
+<script type="text/plain" data-src="assets/models/specials3d/tile37_airport.js?v=47" data-size="24108"></script>
 <script type="text/plain" data-src="assets/models/chars3d/boss.js?v=48" data-size="42766"></script>
 <script type="text/plain" data-src="assets/models/chars3d/qian.js?v=46" data-size="36621"></script>
 <script type="text/plain" data-src="assets/models/chars3d/tang.js?v=48" data-size="35534"></script>
 <script type="text/plain" data-src="assets/models/chars3d/tu.js?v=48" data-size="44941"></script>
 <script type="text/plain" data-src="assets/models/chars3d/ren.js?v=48" data-size="34552"></script>
 <script type="text/plain" data-src="assets/models/chars3d/doudou.js?v=48" data-size="42064"></script>
-<script type="text/plain" data-src="assets/models/propFactories.js?v=46" data-size="11850"></script>
-<script type="text/plain" data-src="src/main.js?v=61" data-size="39915"></script>
-<script type="text/plain" data-src="src/psa.js?v=71" data-size="39796"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/scene_poster.jpg" data-size="472127"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/face3_boss.png?v=40" data-size="106986"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/face3_doudou.png?v=40" data-size="99991"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/face3_qian.png?v=40" data-size="92504"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/face3_ren.png?v=40" data-size="98095"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/face3_tang.png?v=40" data-size="117550"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/face3_tu.png?v=40" data-size="126249"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/full3_boss.png?v=40" data-size="424400"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/full3_doudou.png?v=40" data-size="390867"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/full3_qian.png?v=40" data-size="229313"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/full3_ren.png?v=40" data-size="256244"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/full3_tang.png?v=40" data-size="406429"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/full3_tu.png?v=40" data-size="510070"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_boss_cheer.png" data-size="12732"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_boss_hit.png" data-size="16299"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_doudou_cheer.png" data-size="14397"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_doudou_hit.png" data-size="17457"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_qian_cheer.png" data-size="14137"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_qian_hit.png" data-size="16777"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_ren_cheer.png" data-size="14132"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_ren_hit.png" data-size="17424"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_tang_cheer.png" data-size="14619"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_tang_hit.png" data-size="16816"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_tu_cheer.png" data-size="13949"></script>
-<script type="text/plain" data-kind="img" data-src="assets/img/pose_tu_hit.png" data-size="16635"></script>
-<script type="text/plain" data-kind="audio" data-src="assets/audio/bgm_menu.mp3" data-size="1159706"></script>
+<script type="text/plain" data-src="assets/models/propFactories.js?v=47" data-size="4708"></script>
+<script type="text/plain" data-src="src/main.js?v=63" data-size="52822"></script>
+<script type="text/plain" data-src="src/psa.js?v=72" data-size="41684"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/scene_poster.jpg" data-size="472131"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/face3_boss.png?v=40" data-size="106990"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/face3_doudou.png?v=40" data-size="99992"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/face3_qian.png?v=40" data-size="92505"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/face3_ren.png?v=40" data-size="98098"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/face3_tang.png?v=40" data-size="117552"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/face3_tu.png?v=40" data-size="126252"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/full3_boss.png?v=40" data-size="424407"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/full3_doudou.png?v=40" data-size="390875"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/full3_qian.png?v=40" data-size="229319"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/full3_ren.png?v=40" data-size="256247"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/full3_tang.png?v=40" data-size="406436"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/full3_tu.png?v=40" data-size="510075"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_boss_cheer.png" data-size="12733"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_boss_hit.png" data-size="16300"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_doudou_cheer.png" data-size="14398"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_doudou_hit.png" data-size="17458"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_qian_cheer.png" data-size="14138"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_qian_hit.png" data-size="16778"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_ren_cheer.png" data-size="14133"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_ren_hit.png" data-size="17425"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_tang_cheer.png" data-size="14620"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_tang_hit.png" data-size="16817"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_tu_cheer.png" data-size="13950"></script>
+<script type="text/plain" data-kind="img" data-src="assets/img/pose_tu_hit.png" data-size="16636"></script>
+<script type="text/plain" data-kind="audio" data-src="assets/audio/bgm_menu.mp3" data-size="1159737"></script>
 <script>
 (function () {
   'use strict';
   var els = document.querySelectorAll('script[data-src]');
   var items = [];
+  var bgItems = [];
   /* 主题化模型按需载：data-btheme 标记的声明仅当与当前主题一致时预载，否则进懒加载清单
    * （省 ~3.5MB 首开流量；联机客人若房主换了主题，开局前由 __loadBoardTheme 动态补载） */
   var curTheme = 'classic';
@@ -505,6 +531,13 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
     curTheme = (qp === 'modern' || qp === 'classic') ? qp : (localStorage.getItem('df_theme') || 'classic');
   } catch (e) { /* */ }
   window.__lazyThemeManifest = [];
+  window.__preloaded = window.__preloaded || {};
+  /* 首屏阻塞项仅包含核心 JS + 主菜单首屏图（海报 / 全身立绘）；对局头像 / 过场图 / 音频转后台静默预取，显著缩短首屏等待 */
+  function isBgAsset(kind, raw) {
+    if (kind === 'audio') return true;
+    if (kind === 'img') return /(?:^|\/)(?:face3_|pose_)/.test(raw);
+    return false;
+  }
   for (var i = 0; i < els.length; i++) {
     var el = els[i];
     var raw = el.getAttribute('data-src');
@@ -515,32 +548,79 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
     }
     if (bt === curTheme && bt === 'classic') window.__classicReady = true;
     if (bt === curTheme && bt === 'modern') window.__modernReady = true;
-    items.push({ url: (window.SB && SB.asset) ? SB.asset(raw) : raw, local: raw, kind: el.getAttribute('data-kind') || 'js', size: +el.getAttribute('data-size') || 0,
-      loaded: 0, done: false, failed: false, text: null, blob: null });
+    var kind = el.getAttribute('data-kind') || 'js';
+    var entry = {
+      url: (window.SB && SB.asset) ? SB.asset(raw) : raw,
+      local: raw, kind: kind, size: +el.getAttribute('data-size') || 0,
+      loaded: 0, done: false, failed: false, text: null, blob: null,
+    };
+    if (isBgAsset(kind, raw)) bgItems.push(entry);
+    else items.push(entry);
   }
-  /* 动态补载另一主题的模型（幂等；按清单顺序执行保证注册次序） */
+  /* 并发受限拉取池工具（首屏 + 主题懒加载共用） */
+  function runPool(list, limit, worker) {
+    return new Promise(function (resolve) {
+      var idx = 0, active = 0, pending = list.length;
+      if (!pending) { resolve(); return; }
+      function launch() {
+        while (active < limit && idx < list.length) {
+          (function (it, pos) {
+            active++;
+            Promise.resolve(worker(it, pos)).then(function () {
+              active--; pending--;
+              if (pending === 0) resolve(); else launch();
+            });
+          })(list[idx], idx++);
+        }
+      }
+      launch();
+    });
+  }
+  /* 动态补载另一主题的模型（幂等 + 在途去重 + 并发拉取 + 按清单顺序分帧执行） */
+  var themeLoading = {};
   window.__loadBoardTheme = function (theme) {
     if (theme !== 'modern' && theme !== 'classic') return Promise.resolve();
     if ((theme === 'modern' && window.__modernReady) || (theme === 'classic' && window.__classicReady)) return Promise.resolve();
+    if (themeLoading[theme]) return themeLoading[theme];
     var list = window.__lazyThemeManifest.filter(function (x) { return x.btheme === theme; });
-    return list.reduce(function (chain, x) {
-      return chain.then(function () {
-        return fetch((window.SB && SB.asset) ? SB.asset(x.src) : x.src).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.text();
-        }).catch(function () { return fetch(x.src).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }); });
+    var codes = new Array(list.length);
+    var p = runPool(list, 8, function (x, pos) {
+      var u = (window.SB && SB.asset) ? SB.asset(x.src) : x.src;
+      return fetch(u).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      }).catch(function () {
+        if (u !== x.src && window.SB) SB.degrade();
+        return fetch(x.src).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
       }).then(function (code) {
-        var s = document.createElement('script');
-        s.text = code + '\n//# sourceURL=' + x.src;
-        document.head.appendChild(s);
+        codes[pos] = code;
+      }).catch(function (e) {
+        console.warn('[theme] 模型加载失败：', x.src, e && e.message);
       });
-    }, Promise.resolve()).then(function () {
+    }).then(function () {
+      return list.reduce(function (chain, x, pos) {
+        return chain.then(function () {
+          if (codes[pos] != null) {
+            var s = document.createElement('script');
+            s.text = codes[pos] + '\n//# sourceURL=' + x.src;
+            document.head.appendChild(s);
+          }
+          if ((pos + 1) % 6 === 0) return new Promise(function (r) { setTimeout(r, 0); });
+        });
+      }, Promise.resolve());
+    }).then(function () {
       if (theme === 'modern') window.__modernReady = true; else window.__classicReady = true;
+      delete themeLoading[theme];
+    }, function (err) {
+      delete themeLoading[theme];
+      throw err;
     });
+    themeLoading[theme] = p;
+    return p;
   };
   var fill = document.getElementById('boot-fill'), tip = document.getElementById('boot-tip');
   var totalBytes = 0; items.forEach(function (it) { totalBytes += it.size; });
-  var painted = -1, raf = 0, CAP = 92;   /* 92% 之后留给脚本执行与首帧排版 */
+  var painted = -1, raf = 0, CAP = 90;   /* 90% 之后留给脚本分帧执行与首帧排版 */
   function progress() { var got = 0; items.forEach(function (it) { got += it.done ? it.size : Math.min(it.loaded, it.size); }); return totalBytes ? got / totalBytes : 1; }
   function paint() { raf = 0; var pct = Math.round(progress() * CAP); if (pct !== painted && fill) { painted = pct; fill.style.width = Math.max(3, pct) + '%'; } }
   /* 用 setTimeout 驱动进度：后台标签/被遮挡页面 rAF 会被浏览器冻结，rAF 驱动会让加载条冻结甚至永不揭幕 */
@@ -552,7 +632,7 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
       p.then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
     });
   }
-  function fetchBytes(it) {
+  function fetchBytes(it, trackProgress) {
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var p = fetch(it.url, ctrl ? { signal: ctrl.signal } : undefined).then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -566,7 +646,9 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
               chunks.forEach(function (c) { out.set(c, off); off += c.byteLength; });
               resolve(out.buffer); return;
             }
-            chunks.push(r.value); len += r.value.byteLength; it.loaded = len; schedule(); pump();
+            chunks.push(r.value); len += r.value.byteLength;
+            if (trackProgress) { it.loaded = len; schedule(); }
+            pump();
           }, reject);
         }
         pump();
@@ -601,54 +683,61 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
       im.src = it.url;
     });
   }
-  function loadItem(it, attempt) {
-    var p = (it.kind === 'img') ? loadImage(it) : fetchBytes(it).then(function (ab) {
+  function loadItem(it, attempt, trackProgress) {
+    var p = (it.kind === 'img') ? loadImage(it) : fetchBytes(it, trackProgress).then(function (ab) {
       if (it.kind === 'js') it.text = new TextDecoder('utf-8').decode(ab);
       else it.blob = new Blob([ab], { type: 'audio/mpeg' });
-      if (!it.size) { it.size = ab.byteLength; totalBytes += it.size; }
+      if (trackProgress && !it.size) { it.size = ab.byteLength; totalBytes += it.size; }
     });
-    return p.then(function () { it.done = true; it.loaded = it.size; schedule(); }, function (e) {
+    return p.then(function () {
+      it.done = true; it.loaded = it.size;
+      if (trackProgress) schedule();
+      if (it.kind === 'audio' && it.blob) {
+        var bUrl = URL.createObjectURL(it.blob);
+        window.__preloaded[it.url] = bUrl;
+        window.__preloaded[it.local] = bUrl;
+      }
+    }, function (e) {
       if (attempt < 1) {
         /* 第一次失败：若走的是 CDN 则整会话降级本地（后续资源直接走本地，不再逐个撞墙）；否则简单重试 */
         it.loaded = 0;
         if (it.url !== it.local && window.SB) SB.degrade();
         if (it.url !== it.local) it.url = it.local;
         it.__final = true;   /* 本地最后一搏：超时放宽到 90s */
-        return loadItem(it, attempt + 1);
+        return loadItem(it, attempt + 1, trackProgress);
       }
-      it.failed = true; it.done = true; schedule();
+      it.failed = true; it.done = true;
+      if (trackProgress) schedule();
       console.warn('[boot] 资源预取失败，回退常规加载：', it.url, e && e.message);
     });
   }
-  /* 并发池：脚本优先（保持文档顺序），图片 / 音频随后 */
+  /* 阶段 1 并发池：脚本优先，主菜单首屏图随后 */
   var queue = items.slice().sort(function (a, b) { return (a.kind === 'js' ? 0 : 1) - (b.kind === 'js' ? 0 : 1); });
-  var LIMIT = 8, active = 0;
-  var allDone = new Promise(function (resolve) {
-    var pending = queue.length;
-    if (!pending) { resolve(); return; }
-    function launch() {
-      while (active < LIMIT && queue.length) {
-        var it = queue.shift(); active++;
-        loadItem(it, 0).then(function () { active--; pending--; if (pending === 0) resolve(); else launch(); });
-      }
-    }
-    launch();
-  });
-  /* 按文档顺序执行脚本；预取失败的回退 <script src> 并等待，顺序不乱 */
+  var allDone = runPool(queue, 8, function (it) { return loadItem(it, 0, true); });
+  /* 按文档顺序分帧执行脚本（每 6 个脚本让出一次主线程，进度条平滑推进至 99%） */
   function runScripts() {
     var js = items.filter(function (it) { return it.kind === 'js'; });
-    return js.reduce(function (chain, it) {
+    var total = js.length || 1;
+    return js.reduce(function (chain, it, idx) {
       return chain.then(function () {
+        var next;
         if (it.text != null) {
           var s = document.createElement('script');
           s.text = it.text + '\n//# sourceURL=' + it.url;
           document.head.appendChild(s);
-          return;
+          next = Promise.resolve();
+        } else {
+          next = new Promise(function (resolve) {
+            var s = document.createElement('script'); s.src = it.local; s.async = false;   /* 预取失败回退 <script src>：一律本地 */
+            s.onload = s.onerror = function () { resolve(); };
+            document.head.appendChild(s);
+          });
         }
-        return new Promise(function (resolve) {
-          var s = document.createElement('script'); s.src = it.local; s.async = false;   /* 预取失败回退 <script src>：一律本地（同源最稳） */
-          s.onload = s.onerror = function () { resolve(); };
-          document.head.appendChild(s);
+        return next.then(function () {
+          if ((idx + 1) % 6 === 0 || idx === total - 1) {
+            if (fill) fill.style.width = Math.round(CAP + ((idx + 1) / total) * 9) + '%';
+            return new Promise(function (r) { setTimeout(r, 0); });
+          }
         });
       });
     }, Promise.resolve());
@@ -659,15 +748,21 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
   window.__bootStart = performance.now();
   allDone.then(function () {
     clearTimeout(slow);
-    window.__preloaded = {};
-    items.forEach(function (it) { if (it.kind === 'audio' && it.blob) window.__preloaded[it.url] = URL.createObjectURL(it.blob); });
     setTip('正在启动游戏…');
-    if (fill) fill.style.width = '96%';
+    if (fill) fill.style.width = '91%';
     return runScripts();
   }).then(function () {
+    /* 静态首屏图片均已挂载：断开 documentElement MutationObserver，消除局内每次 DOM 更新的遍历开销 */
+    if (window.__stopImgObserver) { try { window.__stopImgObserver(); } catch (e) { /* */ } }
     if (window.__assetsSelfCheck) { try { window.__assetsSelfCheck(); } catch (e) { /* */ } }
+    /* 阶段 2：对局头像 / 过场图 / BGM 转入后台静默预取，不阻塞首屏揭幕 */
+    if (bgItems.length) {
+      setTimeout(function () {
+        runPool(bgItems, 4, function (it) { return loadItem(it, 0, false); });
+      }, 150);
+    }
     /* 主菜单先排版上屏（setTimeout 双跳；后台标签 rAF 冻结也不能卡住揭幕） */
-    return new Promise(function (r) { setTimeout(function () { setTimeout(r, 60); }, 60); });
+    return new Promise(function (r) { setTimeout(function () { setTimeout(r, 40); }, 40); });
   }).then(function () {
     if (fill) fill.style.width = '100%';
     /* 关键脚本（js 类）预取失败 → 不再静默揭幕：给出红字与重试按钮（弱网下玩家能自救） */
@@ -690,7 +785,7 @@ window.hideBoardBoot = function () { var b = document.getElementById("board-boot
     setTip('加载完成！');
     window.__bootMs = Math.round(performance.now() - window.__bootStart);
     var b = document.getElementById('boot');
-    setTimeout(function () { if (b) { b.classList.add('off'); setTimeout(function () { b.remove(); }, 550); } }, 250);
+    setTimeout(function () { if (b) { b.classList.add('off'); setTimeout(function () { b.remove(); }, 500); } }, 180);
   });
 })();
 </script>

@@ -223,13 +223,14 @@ body.portrait-gate #boot, body.portrait-gate #start-screen, body.portrait-gate #
 
 /* ---- 角色卡：立绘出框 + 名牌 + 朱印选中 ---- */
 #char-grid {
-  display: grid; grid-template-columns: repeat(6, minmax(148px, 1fr));
-  gap: 18px; margin: 0 0 .6vh; padding-top: 22px;
+  display: grid; grid-template-columns: repeat(6, minmax(0, 172px));
+  justify-content: center; width: min(100%, 1122px);
+  gap: clamp(10px, 1.5vw, 18px); margin: 0 0 .6vh; padding-top: 22px;
 }
 .char-card {
   --pc: #999;
   position: relative;
-  width: 172px; height: 232px;
+  width: 100%; max-width: 172px; height: 232px;
   border-radius: 14px;
   cursor: pointer;
   background:
@@ -292,7 +293,7 @@ body.portrait-gate #boot, body.portrait-gate #start-screen, body.portrait-gate #
   opacity: 0; pointer-events: none;
   transition: opacity .18s, transform .18s;
 }
-.char-card:hover::after, .char-card.hover-sim::after { opacity: 1; transform: translate(-50%, 0); }
+.char-card:hover::after, .char-card:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
 .cc-seal {
   position: absolute; top: -12px; right: -10px; z-index: 3;
   width: 36px; height: 36px; border-radius: 6px;
@@ -303,12 +304,12 @@ body.portrait-gate #boot, body.portrait-gate #start-screen, body.portrait-gate #
   transition: transform .25s cubic-bezier(.3, 1.6, .5, 1), opacity .15s;
 }
 .cc-seal::after { content: ''; position: absolute; inset: 3.5px; border: 1px solid rgba(255, 233, 214, .85); border-radius: 3px; }
-.char-card:hover, .char-card.hover-sim {
+.char-card:hover {
   transform: translateY(-9px);
   box-shadow: var(--frame-hi), 0 20px 36px rgba(0, 0, 0, .55), 0 0 28px rgba(240, 180, 41, .22);
 }
-.char-card:hover .cc-full img, .char-card.hover-sim .cc-full img { transform: translateY(-7px) scale(1.07); }
-.char-card:hover .cc-glow, .char-card.hover-sim .cc-glow { opacity: 1; transform: translateX(-50%) scale(1.18); }
+.char-card:hover .cc-full img { transform: translateY(-7px) scale(1.07); }
+.char-card:hover .cc-glow { opacity: 1; transform: translateX(-50%) scale(1.18); }
 .char-card.sel {
   background:
     radial-gradient(90% 60% at 50% 0%, color-mix(in srgb, var(--pc) 30%, transparent), transparent 70%),
@@ -325,6 +326,49 @@ body.portrait-gate #boot, body.portrait-gate #start-screen, body.portrait-gate #
 }
 .char-card.sel .cc-name { color: var(--gold-hi); }
 .char-card.sel .cc-seal { transform: rotate(-12deg) scale(1); opacity: 1; }
+
+/* 触屏/窄屏选中角色简介条（桌面悬停有气泡，触屏显示此处避免无简介可读） */
+.char-desc-bar {
+  display: none;
+  max-width: min(560px, 92vw);
+  margin: 6px auto 0;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(8, 26, 18, .78);
+  box-shadow: inset 0 0 0 1px rgba(255, 215, 106, .28);
+  color: #e9ddc0; font-size: 12px; font-weight: 600; text-align: center; line-height: 1.45;
+}
+.char-desc-bar:empty { display: none !important; }
+.char-desc-bar b { color: var(--gold-hi); margin-right: 6px; }
+
+/* ---- 开始界面右上角音量/静音条 ---- */
+.ss-audio {
+  position: fixed !important; top: calc(18px + var(--sa-t)); right: calc(20px + var(--sa-r)); z-index: 20 !important;
+  display: flex; align-items: center; gap: 10px;
+  padding: 5px 12px; border-radius: 999px;
+  background: linear-gradient(180deg, rgba(12, 36, 25, .88), rgba(6, 20, 14, .92));
+  box-shadow: inset 0 0 0 1px rgba(255, 215, 106, .32), 0 6px 18px rgba(0, 0, 0, .42);
+  backdrop-filter: blur(6px);
+}
+.ss-aud-item { display: inline-flex; align-items: center; gap: 5px; }
+.ss-aud-btn {
+  font-family: inherit; cursor: pointer; border: none; position: relative;
+  width: 30px; height: 30px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, .07); color: #f2e8cc; font-size: 14px;
+  box-shadow: inset 0 0 0 1px rgba(255, 215, 106, .28);
+  transition: background .15s, opacity .15s, box-shadow .15s;
+}
+.ss-aud-btn:hover { background: rgba(255, 255, 255, .14); box-shadow: inset 0 0 0 1px rgba(255, 215, 106, .68); }
+.ss-aud-btn.is-muted, .tb-btn.is-muted { opacity: .55; color: #ff9a9e; box-shadow: inset 0 0 0 1px rgba(255, 120, 130, .45); }
+.ss-aud-btn.is-muted::after, .tb-btn.is-muted::after {
+  content: ''; position: absolute; left: 20%; right: 20%; top: 50%; height: 2px;
+  background: #ff6b6b; transform: rotate(-38deg); border-radius: 2px; pointer-events: none;
+}
+.ss-vol {
+  width: 62px; height: 4px; cursor: pointer; accent-color: var(--gold);
+  background: rgba(255, 255, 255, .18); border-radius: 99px;
+}
 
 /* ---- 对局设置面板 ---- */
 .opts {
@@ -379,7 +423,7 @@ select option { background: #0d241b; color: #eee; }
   transition: background .15s, color .15s, box-shadow .15s, transform .15s;
 }
 .seg button em { font-style: normal; }
-.seg button:hover:not(.on):not(:disabled), .seg button.hover-sim:not(.on) { color: var(--gold-hi); background: rgba(255, 255, 255, .07); }
+.seg button:hover:not(.on):not(:disabled) { color: var(--gold-hi); background: rgba(255, 255, 255, .07); }
 .seg button.on {
   color: #4a2f04;
   background: linear-gradient(180deg, #ffe08a, #f0a818);
@@ -403,8 +447,8 @@ select option { background: #0d241b; color: #eee; }
   border: 6px solid transparent; border-bottom-color: #1c4632; border-top: 0;
   opacity: 0; transition: opacity .15s; pointer-events: none;
 }
-.opt-group[data-hint]:hover::after, .opt-group[data-hint].hover-sim::after, .opt-group[data-hint]:has(.hover-sim)::after { opacity: 1; transform: none; }
-.opt-group[data-hint]:hover::before, .opt-group[data-hint].hover-sim::before, .opt-group[data-hint]:has(.hover-sim)::before { opacity: 1; }
+.opt-group[data-hint]:hover::after { opacity: 1; transform: none; }
+.opt-group[data-hint]:hover::before { opacity: 1; }
 #opt-ai { display: inline-flex; }
 
 /* ---- 行动区 ---- */
@@ -500,9 +544,9 @@ select option { background: #0d241b; color: #eee; }
   padding: 6px 13px; border-radius: 999px;
   font-weight: 800; letter-spacing: 1px;
 }
-.tb-actions { margin-left: auto; display: flex; gap: 7px; align-items: center; }
+.tb-actions { margin-left: auto; display: flex; gap: 7px; align-items: center; position: relative; }
 .tb-btn {
-  font-family: inherit; cursor: pointer;
+  font-family: inherit; cursor: pointer; position: relative;
   background: linear-gradient(180deg, rgba(30, 68, 48, .92), rgba(12, 32, 22, .96));
   color: #e6dfc6; font-size: 13px; font-weight: 700; letter-spacing: .5px;
   border: none; border-radius: 9px; padding: 7px 12px;
@@ -514,6 +558,24 @@ select option { background: #0d241b; color: #eee; }
 .tb-ico { width: 36px; padding-left: 0; padding-right: 0; text-align: center; font-size: 15px; }
 .tb-speed { min-width: 46px; text-align: center; color: var(--gold); font-weight: 900; font-size: 13.5px; letter-spacing: 0; }
 .tb-sep { width: 1px; height: 22px; background: rgba(255, 215, 106, .28); margin: 0 3px; }
+.tb-resign { color: #ffb3b3; box-shadow: inset 0 0 0 1px rgba(255, 107, 107, .42), 0 2px 0 rgba(0, 0, 0, .4); }
+.tb-resign:hover { color: #ffd4d4; box-shadow: inset 0 0 0 1px rgba(255, 120, 130, .8), 0 2px 0 rgba(0, 0, 0, .4); }
+.tb-resign:disabled { opacity: .45; cursor: not-allowed; }
+.tb-more { display: none; width: 38px; padding-left: 0; padding-right: 0; text-align: center; font-size: 16px; }
+.tb-menu-group { display: contents; }
+/* 移动端本地玩家现金/道具迷你胶囊（桌面侧栏常驻时不显示，≤1099px 侧栏折叠后显示） */
+.hud-me {
+  display: none; align-items: center; gap: 5px;
+  font-family: inherit; cursor: pointer; border: none;
+  background: rgba(0, 0, 0, .38); color: #8ff0b4;
+  box-shadow: inset 0 0 0 1px rgba(255, 215, 106, .38), inset 0 1px 2px rgba(0, 0, 0, .5);
+  padding: 5px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.hud-me .hm-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pc, var(--gold)); flex: 0 0 auto; }
+.hud-me .hm-prop { color: #ffd76a; font-size: 11px; margin-left: 2px; }
+.hud-me.poor { color: #ff9a9e; box-shadow: inset 0 0 0 1px rgba(255, 107, 107, .55); }
+.hud-me.ready { box-shadow: inset 0 0 0 1px rgba(61, 220, 132, .75), 0 0 10px rgba(61, 220, 132, .25); }
 
 /* ---- 全局播报条（并入顶栏中段，弹幕式右→左滚动；原独立快报行已取消，高度还给 3D 画布） ---- */
 #news-ticker {
@@ -1439,11 +1501,15 @@ select option { background: #0d241b; color: #eee; }
 #net-lobby {
   position: fixed !important; inset: 0; z-index: 60;
   display: flex; align-items: center; justify-content: center;
+  padding: max(12px, var(--sa-t)) max(12px, var(--sa-r)) max(12px, var(--sa-b)) max(12px, var(--sa-l));
   background: rgba(2, 10, 6, .62); backdrop-filter: blur(5px);
   animation: fadeIn .2s ease both;
 }
 .net-box {
   width: min(600px, 92vw);
+  max-height: 92vh; max-height: 92dvh;
+  overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: #2c5a45 transparent;
   background:
     radial-gradient(120% 60% at 50% 0%, rgba(255, 215, 106, .08), transparent 55%),
     linear-gradient(180deg, rgba(18, 48, 34, .98), rgba(8, 24, 17, .99));
@@ -1455,11 +1521,14 @@ select option { background: #0d241b; color: #eee; }
 }
 @keyframes netIn { from { transform: scale(.94) translateY(8px); opacity: 0; } }
 .net-title { font-size: 19px; font-weight: 900; color: var(--gold-hi); letter-spacing: 3px; margin-bottom: 10px; }
+.net-code-row { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 4px 0 6px; }
 .net-code {
   font-size: 44px; font-weight: 900; letter-spacing: 14px; padding-left: 14px;
   color: #7ce8a6; text-shadow: 0 0 18px rgba(61, 220, 132, .5);
-  margin: 6px 0 2px; font-family: Consolas, monospace;
+  margin: 2px 0; font-family: Consolas, monospace;
+  user-select: all; -webkit-user-select: all; cursor: text;
 }
+.net-copy-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .net-hint { font-size: 12.5px; color: #9fb59c; line-height: 1.7; margin: 6px 0; }
 .net-input {
   display: block; width: min(320px, 80%); margin: 10px auto;
@@ -1976,6 +2045,11 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 
 /* ---- 安全区（刘海 / 底部 Home 条）：桌面 env() = 0，规则等价于原值 ---- */
 @supports (padding: env(safe-area-inset-top)) {
+  #start-screen {
+    padding-left: max(2.4vw, var(--sa-l));
+    padding-right: max(2.4vw, var(--sa-r));
+    padding-bottom: max(1.6vh, var(--sa-b));
+  }
   #topbar {
     padding-top: var(--sa-t);
     padding-left: calc(16px + var(--sa-l)); padding-right: calc(16px + var(--sa-r));
@@ -1985,9 +2059,9 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   /* 底部掷骰区：2D / 3D 两种模式共用 .bc-action 子级加内边距，绕开 view3d 注入的 #board-center !important 内边距 */
   #board-center .bc-action { padding-bottom: var(--sa-b); }
   #pickbar { bottom: calc(26px + var(--sa-b)); }
-  #bgm-hint { bottom: calc(26px + var(--sa-b)); }
   #psa-lock { padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l); }
   #cutscene { padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l); }
+  #auction-hall { padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l); }
 }
 
 /* ---- ≤1099px：玩家面板（含战报 / 聊天）→ 右侧抽屉 ---- */
@@ -1996,14 +2070,20 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   body { overflow: hidden; }
   #start-screen { overflow-x: hidden; }   /* 开始界面只允许纵向滚动：任何漂浮气泡 / 印章都不得引发横向拖动 */
   :root { --board: min(calc(100vw - 24px), calc((100vh - 128px) * 1.4444), 1680px); }
-  #main { flex-direction: row; align-items: stretch; overflow: visible; padding: 6px 8px 8px; }   /* 必须 stretch：3D 模式 #board 绝对定位，board-wrap 需撑满高度 */
+  #main { flex-direction: row; align-items: stretch; overflow: visible; padding: 6px calc(8px + var(--sa-r)) calc(8px + var(--sa-b)) calc(8px + var(--sa-l)); }
+  .hud-me:not(.hidden) { display: inline-flex; }
   #side-toggle {
     display: inline-flex; align-items: center; justify-content: center;
     width: 40px; min-height: 40px; padding: 0; font-size: 17px; position: relative;
   }
+  #side-toggle.has-alert::before {
+    content: ''; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px;
+    border-radius: 50%; background: #3ddc84; box-shadow: 0 0 8px #3ddc84, 0 0 0 1.5px #081c13;
+    pointer-events: none;
+  }
   body.side-open #side-toggle { color: var(--gold-hi); box-shadow: inset 0 0 0 1px rgba(255, 215, 106, .85), 0 0 12px rgba(240, 180, 41, .3); }
-  /* 顶栏：按钮 / 回合章不许被 flex 压成两行（844×390 横屏下曾出现「规\n则」） */
-  .tb-btn, #hud-round, #hud-season { white-space: nowrap; flex-shrink: 0; }
+  /* 顶栏：按钮 / 回合章不许被 flex 压成两行 */
+  .tb-btn, #hud-round, #hud-season, .hud-me { white-space: nowrap; flex-shrink: 0; }
   .hud-chips, .tb-actions { flex-shrink: 0; }
   #side {
     position: fixed; top: 50px; top: calc(50px + var(--sa-t)); right: 0; bottom: 0;
@@ -2026,11 +2106,11 @@ input, textarea { user-select: text; -webkit-user-select: text; }
     content: ''; position: fixed; inset: 0; z-index: 44;
     background: rgba(2, 10, 6, .42); animation: fadeIn .2s ease both;
   }
-  /* 开始界面角色卡：3 列（压过 max-height:700px 的 6×142px 横排——844×390 下会溢出 68px） */
-  #char-grid { grid-template-columns: repeat(3, 158px); gap: 15px; }
+  /* 开始界面角色卡：3 列（压过 max-height:700px 的 6×142px 横排） */
+  #char-grid { grid-template-columns: repeat(3, minmax(0, 158px)); gap: 15px; }
 }
 
-/* ---- 触控目标（仅粗指针设备生效，桌面视觉不变；下方窄屏块可按需压窄宽度，高度保持 ≥40）---- */
+/* ---- 触控目标（仅粗指针设备生效，桌面视觉不变）---- */
 @media (pointer: coarse) {
   .tb-btn { min-height: 40px; }
   .tb-ico { width: 40px; }
@@ -2044,6 +2124,7 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   .dp-btn { min-width: 60px; min-height: 60px; }
   .v3d-cam-btn { min-height: 40px; }
   #btn-cancel-pick { min-height: 40px; }
+  .ss-aud-btn { width: 36px; height: 36px; }
   /* 道具芯片：视觉不变，透明伪元素把命中区扩到 ≥44px */
   .pchip { min-height: 28px; }
   .pchip::after { content: ''; position: absolute; inset: -8px; border-radius: 12px; }
@@ -2053,7 +2134,7 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   /* 触屏没有键盘：掷骰按钮的「按空格键也可以」副标隐藏，按钮随之收矮 */
   #btn-roll small { display: none; }
 }
-/* ---- hover 不可用（触屏）：:active 反馈接管；关闭会"粘住"的 hover 效果 ---- */
+/* ---- hover 不可用（触屏）：:active 反馈接管；关闭会"粘住"的 hover 效果；显示选中角色简介条 ---- */
 @media (hover: none) {
   .tb-btn:active { color: var(--gold-hi); }
   .btn-ghost:active { color: var(--gold-hi); }
@@ -2069,8 +2150,9 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   .char-card:hover::after { opacity: 0; }
   .tile:hover { transform: none; filter: none; }
   .opt-group[data-hint]:hover::after, .opt-group[data-hint]:hover::before { opacity: 0; }
-  /* 触屏永远悬停不到：气泡伪元素直接不渲染（nowrap 长文案在 844px 宽会撑出 9px 横向滚动区） */
+  /* 触屏永远悬停不到：气泡伪元素直接不渲染（改由 #char-desc-bar 展示当前选中角色简介） */
   .opt-group[data-hint]::after, .opt-group[data-hint]::before, .char-card::after { display: none; }
+  .char-desc-bar { display: block; }
   .pchip:not(:disabled):hover { transform: none; }
 }
 /* JS 触控按压态（uix.js 委托 pointerdown 加 .t-press；与 :active 等价，兜底 iOS 上 :active 偶发不触发） */
@@ -2080,27 +2162,38 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 
 /* ---- ≤900px：横屏手机 / 小平板——顶栏先藏 logo、收间距（760–900 区间避免溢出） ---- */
 @media (max-width: 900px) {
-  /* 768px（iPad 竖屏）曾把「主菜单」挤出右边缘：这里补一层可横向滑动兜底 + 轻度压缩 */
-  #topbar { gap: 10px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-  #topbar::-webkit-scrollbar { display: none; }
+  #topbar { gap: 8px; }
   .logo-mini { display: none; }
   .tb-actions { gap: 5px; }
   .tb-btn { padding: 7px 8px; font-size: 12px; letter-spacing: 0; }
-  #hud-round { padding: 6px 11px; }
-  #hud-season { padding: 6px 10px; }
+  #hud-round { padding: 6px 10px; }
+  #hud-season { padding: 6px 9px; }
 }
 
-/* ---- ≤760px：手机档 HUD / 弹窗 / 开始界面 ---- */
+/* ---- ≤760px：手机档 HUD / 折叠菜单 / 弹窗 / 开始界面 ---- */
 @media (max-width: 760px) {
-  #topbar { gap: 8px; padding-left: 8px; padding-right: 8px; padding-left: calc(8px + var(--sa-l)); padding-right: calc(8px + var(--sa-r)); }
-  #hud-round { font-size: 12px; padding: 5px 10px; letter-spacing: .5px; white-space: nowrap; }
+  #topbar {
+    gap: 6px; overflow: visible; z-index: 50;
+    padding-left: calc(8px + var(--sa-l)); padding-right: calc(8px + var(--sa-r));
+  }
+  #hud-round { font-size: 12px; padding: 5px 9px; letter-spacing: .4px; }
   .tb-actions { gap: 4px; }
-  .tb-btn { padding: 7px 8px; font-size: 12px; letter-spacing: 0; white-space: nowrap; }
+  .tb-btn { padding: 7px 8px; font-size: 12px; letter-spacing: 0; }
   .tb-ico { width: 36px; }
-  .tb-speed { min-width: 40px; }
+  .tb-speed { min-width: 38px; }
   .tb-sep { display: none; }
-  #news-ticker { min-width: 100px; margin: 0 4px; }
-  .nt-tag { letter-spacing: 1.5px; padding: 0 10px 0 9px; font-size: 11px; }
+  /* 窄屏折叠 规则 / 认输 / 重开 / 主菜单 至 ☰ 浮层，避免顶栏溢出与吞掉快报条 */
+  .tb-more { display: inline-flex; align-items: center; justify-content: center; }
+  .tb-menu-group {
+    display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 65;
+    flex-direction: column; gap: 6px; min-width: 136px; padding: 8px; border-radius: 12px;
+    background: linear-gradient(180deg, rgba(14, 42, 29, .98), rgba(7, 22, 15, .99));
+    box-shadow: var(--frame), 0 14px 32px rgba(0, 0, 0, .65);
+  }
+  body.tb-menu-open .tb-menu-group { display: flex; }
+  body.tb-menu-open .tb-menu-group .tb-btn { width: 100%; text-align: left; padding: 8px 12px; min-height: 38px; }
+  #news-ticker { min-width: 96px; margin: 0 3px; }
+  .nt-tag { letter-spacing: 1.5px; padding: 0 9px 0 8px; font-size: 11px; }
   .nt-msg { font-size: 12.5px; }
   /* 中央 HUD：状态匾额单行省略；掷骰按钮略收 */
   #center-status { max-width: min(92vw, 520px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 7px 22px; font-size: 13px; }
@@ -2123,6 +2216,8 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   .cr-stats { min-width: 0; flex: 1 1 100%; }
   /* 开始界面：选项面板全宽、CTA 不溢出、hover 气泡在触屏上不再显示 */
   #start-screen { padding-left: max(2.4vw, var(--sa-l)); padding-right: max(2.4vw, var(--sa-r)); }
+  .ss-audio { top: calc(10px + var(--sa-t)); right: calc(10px + var(--sa-r)); padding: 4px 8px; gap: 6px; }
+  .ss-vol { width: 46px; }
   .opts { gap: 10px 12px; padding: 14px 12px 12px; width: min(100%, 560px); }
   .opt-group { flex-wrap: wrap; }
   #opt-name { width: 140px; }
@@ -2130,23 +2225,22 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   .start-sub { gap: 8px; }
   .world-lore { padding-left: 58px; }
   .char-card::after, .opt-group[data-hint]::after, .opt-group[data-hint]::before { display: none; }
-  #char-grid { grid-template-columns: repeat(2, 158px); }   /* 手机档回到 2 列（≤1099 的 3 列只给 760–1099 的横屏 / 小平板） */
+  .char-desc-bar { display: block; }
+  #char-grid { grid-template-columns: repeat(2, minmax(0, 158px)); }   /* 手机档回到 2 列（≤1099 的 3 列只给 760–1099 的横屏 / 小平板） */
   .cs-line { gap: 14px; }
 }
 @media (max-height: 520px) {
-  /* 手机横屏：生涯面板不做内滚（86vh−300px 只剩几十像素），改为整窗滚动 */
   .cr-body { max-height: none; }
   .modal { max-height: 92vh; }
 }
 
-/* ---- ≤560px：竖屏手机 ---- */
+/* ---- ≤560px：极窄窗 ---- */
 @media (max-width: 560px) {
   #hud-season { display: none !important; }
-  /* 顶栏窄窗防溢出：快报条让位（内容仍可看日志），控件轻度收紧，保住末尾按钮可点 */
   #news-ticker { display: none; }
   .tb-btn { padding: 7px 6px; font-size: 11px; }
   .tb-ico { width: 34px; }
-  .tb-speed { min-width: 44px; }
+  .tb-speed { min-width: 40px; }
   .rank-list { min-width: 0; }
   .rank-row { gap: 8px; padding: 8px 10px; font-size: 14px; }
   .rk-ava { width: 40px; flex-basis: 40px; height: 42px; }
@@ -2160,14 +2254,13 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   .shop-item, .sell-item { flex-wrap: wrap; }
   .si-btns { flex: 1 1 100%; justify-content: flex-end; }
 }
-/* ---- ≤420px：顶栏 8 个控件（回合章 / 速度 / 音效 / 音乐 / 规则 / 重开 / 主菜单 / 👥）压进 390px，高度仍 ≥40 ---- */
 @media (max-width: 420px) {
-  #topbar { gap: 5px; }
+  #topbar { gap: 4px; }
   .tb-actions { gap: 2px; }
-  .tb-btn { padding: 7px 4px; font-size: 10.5px; }
+  .tb-btn { padding: 6px 4px; font-size: 10.5px; }
   .tb-ico { width: 32px; font-size: 14px; }
-  .tb-speed { min-width: 40px; font-size: 12px; }
-  #side-toggle { width: 40px; font-size: 16px; }
+  .tb-speed { min-width: 36px; font-size: 12px; }
+  #side-toggle { width: 38px; font-size: 16px; }
   #hud-round { font-size: 10px; padding: 4px 6px; letter-spacing: 0; }
 }
 
@@ -2204,34 +2297,35 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   @media (max-height: 520px) { .cr-body { max-height: none; } .modal { max-height: 92dvh; } }
 }
 
-/* ===================== 矮舞台（舞台高 ≤520px：手机横屏 / 强制横屏舞台），main.js 置 html.stage-short =====================
- * 原则：移动端适配 = 该缩的地方按比例缩。装饰件（标题、章、匾额）先让位，功能件（角色卡、设置、3D 画布）保空间。
- * 游戏内：顶栏 50→40、快报 36→26，共还 20px 给 3D 画布；HUD 各件按 ~0.8 等比收；触控目标让步到 ≥32px（按钮本身够宽） */
-html.stage-short #topbar { height: calc(40px + var(--sa-t)); flex-basis: calc(40px + var(--sa-t)); gap: 8px; }
+/* ===================== 矮舞台（舞台高 ≤520px：手机横屏），main.js 置 html.stage-short =====================
+ * 保留安全区 --sa-l/--sa-r/--sa-b；普通弹窗按 --modal-scale (≥0.85) 保持可读可点，生涯图鉴 .cr-modal 按 --cr-modal-scale 等比对齐桌面 */
+html.stage-short #topbar {
+  height: calc(40px + var(--sa-t)); flex-basis: calc(40px + var(--sa-t)); gap: 6px;
+  padding-left: calc(8px + var(--sa-l)); padding-right: calc(8px + var(--sa-r));
+}
 html.stage-short .logo-mini img { height: 26px; }
-html.stage-short #hud-round, html.stage-short #hud-season { padding: 3px 9px; font-size: 11px; }
-html.stage-short .tb-btn { padding: 5px 8px; min-height: 32px; font-size: 11.5px; }
-html.stage-short .tb-ico { width: 32px; font-size: 14px; }
+html.stage-short #hud-round, html.stage-short #hud-season, html.stage-short .hud-me { padding: 3px 9px; font-size: 11px; }
+html.stage-short .tb-btn { padding: 5px 8px; min-height: 36px; font-size: 11.5px; }
+html.stage-short .tb-ico { width: 34px; font-size: 14px; }
 html.stage-short .tb-speed { min-width: 36px; font-size: 12px; }
-html.stage-short #side-toggle { position: relative; width: 36px; min-height: 32px; font-size: 15px; }
-/* 矮舞台下按钮被压到 36×32（低于 44 触控标准）：视觉保持不变，用透明伪元素把命中区扩到 48×44。
- * 只给抽屉入口扩——顶栏其它按钮本身够宽，扩了会互相压住。 */
-html.stage-short #side-toggle::after { content: ''; position: absolute; inset: -6px; border-radius: 10px; }
+html.stage-short #side-toggle { position: relative; width: 36px; min-height: 36px; font-size: 15px; }
+html.stage-short #side-toggle::after { content: ''; position: absolute; inset: -5px; border-radius: 10px; }
 html.stage-short #news-ticker, html.stage-short .nt-tag, html.stage-short .nt-view { height: 24px; }
-html.stage-short #news-ticker { min-width: 90px; margin: 0 4px; }
+html.stage-short #news-ticker { min-width: 86px; margin: 0 3px; }
 html.stage-short .nt-tag { font-size: 10px; letter-spacing: 1.5px; padding: 0 8px; }
 html.stage-short .nt-msg { font-size: 11.5px; }
-html.stage-short #main { padding: 3px 8px calc(4px + var(--sa-b)); }
+/* 严格保留左右安全区 --sa-l / --sa-r，不让刘海/灵动岛裁切棋盘或 HUD */
+html.stage-short #main { padding: 3px calc(8px + var(--sa-r)) calc(4px + var(--sa-b)) calc(8px + var(--sa-l)); }
 html.stage-short #side { top: calc(40px + var(--sa-t)); }
-/* 中央 HUD：匾额 / 掷骰 / 骰子 / 提示条等比收 ~0.8（布局由 view3d injectCss 的 stage-short 段负责，这里只管尺寸） */
+/* 中央 HUD */
 html.stage-short #center-status { font-size: 12px; padding: 5px 16px; letter-spacing: .5px; }
-html.stage-short #btn-roll { padding: 9px 26px 8px; font-size: 16px; letter-spacing: 3px; min-height: 40px; }
+html.stage-short #btn-roll { padding: 9px 26px 8px; font-size: 16px; letter-spacing: 3px; min-height: 44px; }
 html.stage-short #dice-wrap { zoom: .8; }
 html.stage-short .toast { font-size: 11.5px; padding: 6px 10px; }
 html.stage-short #pickbar { padding: 8px 12px; font-size: 12px; gap: 8px; }
 html.stage-short #board-center > .prop-fanfare { font-size: 12px; padding: 6px 12px; }
-/* 玩家抽屉：卡片 118→~92px 高（头像 46→36、字号 −2），两张卡 + 战报在 353px 抽屉里一屏可见 */
-html.stage-short #side { width: min(300px, 88vw); padding: 8px; padding-right: calc(8px + var(--sa-r)); }
+/* 玩家抽屉 */
+html.stage-short #side { width: min(300px, 88vw); padding: 8px; padding-right: calc(8px + var(--sa-r)); padding-bottom: calc(8px + var(--sa-b)); }
 html.stage-short #players { gap: 6px; }
 html.stage-short .pcard { padding: 6px 8px 6px 11px; border-radius: 10px; }
 html.stage-short .pc-top { gap: 8px; }
@@ -2246,49 +2340,53 @@ html.stage-short .pc-lands { margin-top: 3px; font-size: 10.5px; }
 html.stage-short .pc-lands-count { font-size: 12px; }
 html.stage-short #log-panel { min-height: 96px; }
 html.stage-short .logline { font-size: 11px; }
-/* 生涯称号面板：页签 / 轨道行 / 徽章卡等比收，三页签在 393px 内不靛着滚 */
-html.stage-short .modal-mask.cr-modal .modal { padding: 10px 12px; }
 
-/* 矮屏（手机横屏）弹窗等比缩放 ============================================
- * 桌面端 .modal 的 max-height 是 86vh：900px 屏能显示 774px 内容，390px 屏只给 335px，
- * 同一个成就面板在手机上只能看到 1/3 —— 这才是"内容展示不全"的真正来源。
- * 这里把逻辑高度锁到桌面档（700px），再用 transform 整体缩小，内容量与桌面完全一致，
- * 只是尺寸同比变小。--m-scale 由 main.js 按视口高度实时计算。 */
-html.stage-short .modal {
-  max-height: 830px;          /* 外壳：容纳头部 + cr-body(474) + 操作栏；667×375 实测需 821，留余量 */
-  height: auto;
-}
-/* 宽度同样锁死桌面档：min(480px,92vw) 在 844 屏会变成 793，卡片换行变多，内容量就少一组 */
-html.stage-short .modal-mask .modal { width: 480px; max-width: 480px; }
-html.stage-short .modal-mask.nomax .modal { width: 520px; max-width: 520px; }
-html.stage-short .modal-mask.cr-modal .modal { width: 820px; max-width: 820px; }
-/* 成就面板内部滚动区也按桌面高度算（桌面 = 86vh-300 = 474），否则矮屏公式只剩 35px */
-html.stage-short .cr-body { max-height: 474px; }   /* = 桌面 86vh(900) - 300：可见条目数与桌面严格一致 */
-/* 矮屏下成就页的网格必须保持桌面列数：≤720 档会把 cr-stats 压成 3 列、cr-grid 压成 2 列，
- * 列数一变内容高度就变，等比缩放的前提（同一份布局）就没了 */
-html.stage-short .cr-stats { grid-template-columns: repeat(6, 1fr); min-width: 380px; flex: 1; }
-html.stage-short .cr-grid { grid-template-columns: repeat(4, 1fr); }
-html.stage-short .modal-mask.show .modal {
-  transform: scale(var(--m-scale, .47));
+/* 矮屏（手机横屏）弹窗分档缩放 ============================================
+ * 1) 普通交互弹窗（购地/升级/规则/商店/地契/排行榜/结算/确认）：用 --modal-scale (≥0.85)，
+ *    保证字号 ≥12px、触控按钮 ≥38px，内容较长时内部滚动 + 底部粘性 .m-actions 始终可见。
+ * 2) 生涯图鉴弹窗 (.cr-modal)：锁定桌面 820×830 网格布局，用 --cr-modal-scale 等比缩小以保留 6 列统计 + 4 列成就结构。
+ * 3) 未显示态与 .show 态基线缩放对齐，消除开关弹窗时的尺寸突跳。 */
+html.stage-short .modal-mask { overflow: hidden; padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l); }
+html.stage-short .modal-mask:not(.cr-modal) .modal {
+  width: min(480px, calc(94vw / var(--modal-scale, .85)));
+  max-width: calc(94vw / var(--modal-scale, .85));
+  max-height: calc(92vh / var(--modal-scale, .85));
+  max-height: calc(92dvh / var(--modal-scale, .85));
+  padding: 14px 18px 14px;
+  overflow-y: auto;
+  transform: scale(calc(var(--modal-scale, .85) * .95)) translateY(6px);
   transform-origin: center center;
 }
-/* 缩放后视觉尺寸变小，但布局占位仍是 700px：遮罩层不能因此产生滚动 */
-html.stage-short .modal-mask { overflow: hidden; }
+html.stage-short .modal-mask.nomax:not(.cr-modal) .modal {
+  width: auto;
+  max-width: min(520px, calc(94vw / var(--modal-scale, .85)));
+}
+html.stage-short .modal-mask:not(.cr-modal).show .modal {
+  transform: scale(var(--modal-scale, .85));
+}
+html.stage-short .modal-mask.cr-modal .modal {
+  width: 820px; max-width: 820px; max-height: 830px; height: auto;
+  padding: 10px 12px;
+  transform: scale(calc(var(--cr-modal-scale, var(--m-scale, .44)) * .95));
+  transform-origin: center center;
+}
+html.stage-short .modal-mask.cr-modal.show .modal {
+  transform: scale(var(--cr-modal-scale, var(--m-scale, .44)));
+}
+html.stage-short .cr-body { max-height: 474px; }
+html.stage-short .cr-stats { grid-template-columns: repeat(6, 1fr); min-width: 380px; flex: 1; }
+html.stage-short .cr-grid { grid-template-columns: repeat(4, 1fr); }
 
-
-/* CSS 骰子（跟随视角 HUD）：固定俯视倾角由 uix.js 写进 transform 前缀（rotateX(-22deg) rotateY(28deg)），
- * 这里补一片地面投影，让立方体「落在台面上」而不是悬浮的白方块 */
+/* CSS 骰子（跟随视角 HUD）：地面投影 */
 #dice-wrap::after {
   content: ''; position: absolute; left: 50%; bottom: -3px; width: 60px; height: 13px;
   transform: translateX(-50%); border-radius: 50%; pointer-events: none;
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, .46), rgba(0, 0, 0, 0) 72%);
 }
 
-/* ===================== 矮舞台开始界面：6 张角色卡排成一行（横屏游戏不该把角色选择折成两行再滚动） =====================
- * 卡宽 = (舞台宽 − 边距 − 5 间距) / 6 ≈ 109–127px（Galaxy S8+ 740 → iPhone 852），按 158×206 原比例等比缩放；
- * 出框立绘 / 底光 / 名牌全部改百分比，随卡片一起缩。放在文件末尾压过 ≤1099 三列与 ≤760 两列 */
-html.stage-short #char-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; width: min(100%, 960px); padding-top: 14px; margin-bottom: 0; }
-html.stage-short .char-card { width: auto; height: auto; min-width: 0; aspect-ratio: 158 / 206; }
+/* ===================== 矮舞台开始界面：6 张角色卡排成一行 ===================== */
+html.stage-short #char-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; width: min(100%, 960px); padding-top: 10px; margin-bottom: 0; }
+html.stage-short .char-card { width: auto; height: auto; min-width: 0; max-width: none; aspect-ratio: 158 / 206; }
 html.stage-short .cc-full { height: 76%; top: -9%; }
 html.stage-short .cc-glow { width: 78%; height: 22px; bottom: 33%; }
 html.stage-short .cc-plate { padding: 6px 4px 7px; }
@@ -2296,24 +2394,54 @@ html.stage-short .cc-name { font-size: 14px; letter-spacing: 2px; padding-left: 
 html.stage-short .cc-title { font-size: 9.5px; letter-spacing: 1px; margin: 2px 0 3px; gap: 5px; }
 html.stage-short .cc-title i { width: 9px; }
 html.stage-short .cc-seal { width: 28px; height: 28px; font-size: 14px; line-height: 28px; top: -9px; right: -7px; }
-/* 开始界面其余段整体按比例收：标题是装饰，从 280px 压到 190px（原规则用 vw，强制横屏时 vw 是物理竖屏宽，会失真）；
- * 分节标题 / 设置面板 / CTA / 副按钮全部收紧，让角色卡 + 设置 + 开始按钮尽量在一屏内 */
-html.stage-short #start-screen { padding-top: 5px; padding-bottom: 6px; }
+html.stage-short #start-screen {
+  padding-top: max(5px, var(--sa-t));
+  padding-bottom: max(6px, var(--sa-b));
+  padding-left: max(2.4vw, var(--sa-l));
+  padding-right: max(2.4vw, var(--sa-r));
+}
+html.stage-short .ss-audio { top: calc(6px + var(--sa-t)); right: calc(10px + var(--sa-r)); padding: 3px 8px; gap: 6px; }
+html.stage-short .ss-aud-btn { width: 32px; height: 32px; font-size: 13px; }
+html.stage-short .ss-vol { width: 46px; }
 html.stage-short .hero { margin-bottom: 0; }
-html.stage-short .hero-logo { width: 160px; margin: 0 auto; filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .5)); }   /* 定宽：.hero 在 flex 列中收缩宽度，百分比会解析偏左 */
-html.stage-short #char-grid { padding-top: 10px; }
-html.stage-short .ss-sect { display: none; }   /* 「选择你的角色」分节标题：装饰性，矮舞台让位（角色卡本身足够自解释） */
-html.stage-short .opts { margin: 9px 0 4px; padding: 8px 12px 6px; gap: 6px 12px; }   /* 上边距给悬浮的「对局设置」页签留位 */
+html.stage-short .hero-logo { width: 156px; margin: 0 auto; filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .5)); }
+html.stage-short .ss-sect { display: none; }
+html.stage-short .char-desc-bar { margin-top: 4px; padding: 3px 12px; font-size: 11px; }
+html.stage-short .opts { margin: 12px 0 5px; padding: 8px 12px 6px; gap: 6px 12px; width: min(100%, 820px); }
 html.stage-short .opt-group { font-size: 12px; gap: 6px; }
 html.stage-short .opt-group > b { font-size: 11.5px; }
-html.stage-short #opt-name { width: 110px; padding: 6px 9px; font-size: 12.5px; min-height: 30px; }
-html.stage-short select { font-size: 12px; padding: 5px 24px 5px 9px; min-height: 30px; }
+html.stage-short #opt-name { width: 110px; padding: 6px 9px; font-size: 12.5px; min-height: 36px; }
+html.stage-short select { font-size: 12px; padding: 5px 24px 5px 9px; min-height: 36px; }
 html.stage-short .seg { padding: 2px; }
-html.stage-short .seg button { min-height: 28px; padding: 4px 9px; font-size: 12px; }   /* 连同 .seg 2px 内衬 = 32px 触控高（密集型下限） */
-html.stage-short .start-actions { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 10px; }   /* CTA 与排行榜 / 生涯并排，省一行 */
-html.stage-short .btn-cta { padding: 6px 34px; min-width: 200px; min-height: 36px; border-radius: 12px; }
+html.stage-short .seg button { min-height: 36px; padding: 4px 9px; font-size: 12px; }
+html.stage-short .start-actions { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 10px; }
+html.stage-short .btn-cta { padding: 6px 34px; min-width: 200px; min-height: 40px; border-radius: 12px; }
 html.stage-short .btn-cta span { font-size: 16px; letter-spacing: 6px; }
-html.stage-short .btn-cta small { display: none; }   /* 「掷下第一枚骰子」副标：装饰性 */
+html.stage-short .btn-cta small { display: none; }
 html.stage-short .start-sub { gap: 8px; }
-html.stage-short .start-sub .btn { padding: 5px 12px; font-size: 12px; min-height: 34px; }
+html.stage-short .start-sub .btn { padding: 6px 12px; font-size: 12px; min-height: 38px; }
 html.stage-short .world-lore { display: none; }
+
+/* ===================== 键盘焦点与无障碍 ===================== */
+button:focus-visible, .char-card:focus-visible, .pchip:focus-visible,
+.cr-chip.got:focus-visible, .cr-card.got:focus-visible,
+input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--gold-hi);
+  outline-offset: 2px;
+}
+
+/* 减少动态效果：关闭光敏风险的 4Hz 红蓝爆闪与持续高频脉冲动画 */
+@media (prefers-reduced-motion: reduce) {
+  #cutscene .strobe-r, #cutscene .strobe-b, #cutscene .cs-title,
+  .police-car .lb-red, .police-car .lb-blue, .police-car .pc-bounce,
+  .police-car .wheel, .cs-pose, .cs-rain span,
+  .char-card.sel, .pcard.active, .pc-cash.poor, #btn-roll,
+  .tile.lucky::before, .tile.pickable, .rg-phone, .nt-tag i,
+  .ah-seat.turn, #psa-lock .psa-text {
+    animation: none !important;
+  }
+  #cutscene .strobe-r { opacity: .28 !important; }
+  #cutscene .strobe-b { opacity: .28 !important; }
+  *, *::before, *::after { transition-duration: .05s !important; }
+}
+

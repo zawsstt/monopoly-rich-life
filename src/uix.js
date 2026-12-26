@@ -10,12 +10,38 @@ const ui = (() => {
 
   const RECTS = [];            // 每格中心坐标（相对棋盘）
   const tokenEls = new Map();  // playerIdx -> element
+  const cardCache = new Map(); // playerIdx -> { el, worthEl, cashEl, landsEl, dotsEl, badgesEl, propsEl, ... }
+  const cashTweens = new WeakMap(); // cashEl -> { raf, timer }
+  const modalStack = [];       // 已打开的弹窗栈（支持 Esc 关闭最顶层可关闭弹窗 + 焦点恢复）
+  const activeCutscenes = new Set(); // 当前展示中的过场中止回调（abortTransient 统一清理监听与定时器）
+  const recordedMatchTokens = new Set(); // 防重复上报排行榜
   let picking = null;          // {filter, resolve}
   let rollResolver = null;
   let diceRot = { x: 0, y: 0 };
   let modalOpen = 0;
   let confettiTimer = null;
   let shopOpen = null;         // 当前打开的道具商店弹窗 { m, resClose, refresh }（同一时刻最多一个）
+  let numPickerKeyFn = null;   // 遥控骰子 1-6 快捷键监听引用
+  let unreadChat = false;
+
+  /* 幂等 HTML 转义：拦截所有 < > " ' 与未转义 &，同时避免对上游已转义字符串二次转义 */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&(?!amp;|lt;|gt;|quot;|#39;)|[<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+  }
+  function plainText(s) {
+    return String(s == null ? '' : s)
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  }
+  function safePname(p) { return esc(pname(p)); }
+  function plainPname(p) { return plainText(pname(p)); }
+  function isNetGuest() {
+    return !!(window.__netGuest || (typeof NET !== 'undefined' && NET && ((typeof NET.isGuest === 'function' && NET.isGuest()) || (NET.active && !NET.isHost))));
+  }
+  function is3d() {
+    return !!(document.body && document.body.classList && document.body.classList.contains('v3d-on'));
+  }
 
   /* ================= 界面补充样式（head 注入，不依赖 index.html 改动） ================= */
   let _uixStyleDone = false;
@@ -47,6 +73,13 @@ const ui = (() => {
 /* 认输按钮（重开菜单内） */
 .btn.btn-resign { background: rgba(255,107,107,.12); color: #ffb3b3; border: 1px solid rgba(255,107,107,.4); }
 .btn.btn-resign[disabled] { opacity: .45; cursor: not-allowed; }
+/* 局内音量滑块（对局菜单内） */
+.m-vol-box { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+  background: rgba(0,0,0,.24); box-shadow: inset 0 0 0 1px rgba(255,215,106,.16); }
+.m-vol-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #cfe0d2; }
+.m-vol-row span { min-width: 72px; font-weight: 700; }
+.m-vol-row input[type="range"] { flex: 1; accent-color: #f0b429; cursor: pointer; }
+.m-vol-row b { min-width: 36px; text-align: right; color: #ffd76a; font-variant-numeric: tabular-nums; }
 /* 道具体系 2.0：芯片/商店条目按稀有度描边（常见白/精良绿/稀有蓝/史诗紫，与称号五档同色） */
 .pchip[data-rarity="1"] { box-shadow: inset 0 0 0 1px rgba(201,214,207,.55); }
 .pchip[data-rarity="2"] { box-shadow: inset 0 0 0 1px rgba(95,211,138,.75); }
@@ -156,7 +189,7 @@ const ui = (() => {
   /* —— 悬停迷你地契卡（商业级悬停反馈） —— */
   let deedHoverEl = null;
   function showDeedHover(i, tileEl) {
-    if (picking || modalOpen > 0) return;
+    if (picking || modalOpen > 0 || is3d()) return;
     const t = BOARD[i], st = G.tiles[i];
     if (!deedHoverEl) {
       deedHoverEl = document.createElement('div');
@@ -167,18 +200,19 @@ const ui = (() => {
     const bandColor = g ? g.color : (t.type === 'station' ? '#7a5230' : t.type === 'utility' ? '#4fa8e8' : '#8a8f98');
     let mid = '';
     if (t.type === 'prop') {
-      mid = `<div class="dh-rent">当前租金 <b>${fmt(rentOf(i, st.owner != null ? st.owner : i, st.level))}</b>${st.level ? ' · ' + LEVEL_NAMES[st.level] : '空地'}</div>`;
+      /* 无主地传 -1 作为 ownerIdx（此前误传格号 i，会被 monopolized 匹配成玩家 1/3 的垄断双倍） */
+      mid = `<div class="dh-rent">当前租金 <b>${fmt(rentOf(i, st.owner != null ? st.owner : -1, st.level))}</b>${st.level ? ' · ' + LEVEL_NAMES[st.level] : '空地'}</div>`;
     } else if (t.type === 'station' || t.type === 'utility') {
       mid = `<div class="dh-rent">购价 <b>${fmt(t.price)}</b></div>`;
     }
     const ownerLine = st.owner != null
-      ? `<div class="dh-owner" style="color:${playerColor(G.players[st.owner])}">${pname(G.players[st.owner])} 的产业</div>`
+      ? `<div class="dh-owner" style="color:${playerColor(G.players[st.owner])}">${safePname(G.players[st.owner])} 的产业</div>`
       : (t.type === 'prop' || t.type === 'station' || t.type === 'utility'
         ? `<div class="dh-owner dim">无主之地</div>`
-        : `<div class="dh-owner dim">${(tileDesc(t) || '').split(String.fromCharCode(12290))[0]}${String.fromCharCode(12290)}</div>`);
+        : `<div class="dh-owner dim">${esc((tileDesc(t) || '').split(String.fromCharCode(12290))[0])}${String.fromCharCode(12290)}</div>`);
     deedHoverEl.innerHTML = `
-      <div class="dh-band" style="background:${bandColor}">${g ? g.name : t.name}</div>
-      <div class="dh-name">${t.name}</div>
+      <div class="dh-band" style="background:${bandColor}">${esc(g ? g.name : t.name)}</div>
+      <div class="dh-name">${esc(t.name)}</div>
       ${ownerLine}${mid}`;
     deedHoverEl.classList.add('show');
     const r = tileEl.getBoundingClientRect();
@@ -222,10 +256,18 @@ const ui = (() => {
       { transform: 'translate(-50%,-50%) scale(1)', opacity: 0 },
     ], { duration: 680, easing: 'ease-out' }).onfinish = () => ring.remove();
   }
-  function fireworkAtTile(idx) {
+  function tileViewportPos(idx) {
     const r = RECTS[idx];
-    if (!r) return;
-    fireworkAt(r.x + r.w / 2 + (window.scrollX || 0), r.y + r.h / 2 + (window.scrollY || 0));
+    const board = $('#board');
+    if (!r || !board) return null;
+    const br = board.getBoundingClientRect();
+    return { x: br.left + r.x, y: br.top + r.y };
+  }
+  function fireworkAtTile(idx) {
+    if (is3d()) return;   /* 3D 模式下由 V3D.fireworkAtTile 负责三维烟花 */
+    const pt = tileViewportPos(idx);
+    if (!pt) return;
+    fireworkAt(pt.x, pt.y);
   }
 
   /* —— 道具使用全局横幅（全场可见） —— */
@@ -236,7 +278,7 @@ const ui = (() => {
     if (!root) return;
     const d = document.createElement('div');
     d.className = 'prop-fanfare';
-    d.innerHTML = `<span class="pf-ico">${P.icon}</span><span class="pf-txt"><b style="color:${playerColor(player)}">${pname(player)}</b> 使用了 <b>${P.name}</b></span>`;
+    d.innerHTML = `<span class="pf-ico">${P.icon}</span><span class="pf-txt"><b style="color:${playerColor(player)}">${safePname(player)}</b> 使用了 <b>${esc(P.name)}</b></span>`;
     root.appendChild(d);
     requestAnimationFrame(() => d.classList.add('show'));
     SFX.card();
@@ -265,7 +307,9 @@ const ui = (() => {
   }
 
   function measure() {
+    if (is3d() && RECTS.length >= BOARD.length) return;   /* 3D 模式下跳过每帧/每次 resize 的 41× getBoundingClientRect */
     const board = $('#board');
+    if (!board) return;
     const br = board.getBoundingClientRect();
     $$('.tile', board).forEach(el => {
       const r = el.getBoundingClientRect();
@@ -322,7 +366,7 @@ const ui = (() => {
       const el = document.createElement('div');
       el.className = 'token';
       el.style.setProperty('--pc', c.color);
-      el.innerHTML = `<div class="token-inner"><img src="${c.tokenImg}" alt="${c.name}" draggable="false"></div>`;
+      el.innerHTML = `<div class="token-inner"><img src="${c.tokenImg}" alt="${esc(c.name)}" draggable="false"></div>`;
       layer.appendChild(el);
       tokenEls.set(p.idx, el);
       placeToken(p, false);
@@ -341,6 +385,12 @@ const ui = (() => {
     if (!el) return;
     el.classList.toggle('lucky', i === G.luckyTile);
     const bld = $('.bld', el);
+    if (is3d()) {
+      /* 3D 模式下 2D 格子不可见：跳过 b_*.png <img> 创建与无谓网络请求 */
+      if (bld && bld.firstChild) bld.innerHTML = '';
+      el.classList.toggle('owned', st.owner != null);
+      return;
+    }
     if (bld) bld.innerHTML = '';
     el.classList.remove('owned');
     el.style.removeProperty('--oc');
@@ -356,12 +406,13 @@ const ui = (() => {
   function updateTileAll() { BOARD.forEach((_, i) => updateTile(i)); renderBlocks(); }
 
   function renderBlocks() {
-    if (document.body.classList.contains('v3d-on')) return;   // 3D 模式路障由 view3d.rebuildBlocks 负责
+    if (is3d()) return;   // 3D 模式路障由 view3d.rebuildBlocks 负责
     const layer = $('#blocks');
     if (!layer) return;
     layer.innerHTML = '';
     for (const k in G.blocks) {
       const idx = +k;
+      if (!RECTS[idx]) continue;
       const d = document.createElement('img');
       d.src = window.A ? A('assets/img/block.png') : 'assets/img/block.png';
       d.className = 'blockchip';
@@ -372,6 +423,7 @@ const ui = (() => {
   }
 
   function flashTile(i) {
+    if (is3d()) return;
     const el = $(`.tile[data-idx="${i}"]`);
     if (!el) return;
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
@@ -380,12 +432,16 @@ const ui = (() => {
   /* —— 格子级特效：购地/竞得横幅 / 建筑弹出 / 拆除抖动 —— */
   const FX_DUR = { buy: 1000, won: 1000, up: 900, down: 900 };
   function tileFx(idx, kind) {
+    if (kind === 'firework') { fireworkAtTile(idx); return; }
+    if (is3d()) {
+      if (kind === 'buy' || kind === 'won') SFX.click();
+      return;
+    }
     const el = $(`.tile[data-idx="${idx}"]`);
     if (!el) return;
     const cls = kind === 'won' ? 'fx-buy' : 'fx-' + kind;
     el.classList.remove('fx-buy', 'fx-up', 'fx-down');
     void el.offsetWidth;
-    if (kind === 'firework') { fireworkAtTile(idx); return; }
     if (kind === 'buy' || kind === 'won') {
       const ribbon = document.createElement('div');
       ribbon.className = 'buy-ribbon';
@@ -393,13 +449,58 @@ const ui = (() => {
       el.appendChild(ribbon);
       setTimeout(() => ribbon.remove(), 1100);
       SFX.click();
-      if (RECTS[idx]) burstCoins(RECTS[idx].x + RECTS[idx].w / 2 + (window.scrollX || 0), RECTS[idx].y + RECTS[idx].h / 2 + (window.scrollY || 0));
+      const pt = tileViewportPos(idx);
+      if (pt) burstCoins(pt.x, pt.y);
     }
     el.classList.add(cls);
     setTimeout(() => el.classList.remove(cls), FX_DUR[kind] || 900);
   }
 
   /* ================= 顶栏 / 中央区 ================= */
+  function getLocalHudPlayer() {
+    if (typeof G === 'undefined' || !G || !G.players || !G.players.length) return null;
+    if (typeof NET !== 'undefined' && NET && NET.active) {
+      const seat = NET.isHost ? 0 : NET.mySeat;
+      return G.players[seat] || null;
+    }
+    const humans = G.players.filter(q => q && !q.ai);
+    if (humans.length === 1) return humans[0];
+    if (humans.length > 1) {
+      const cur = G.players[G.cur];
+      return (cur && !cur.ai) ? cur : humans[0];
+    }
+    return null;
+  }
+
+  function getResignCandidate() {
+    if (typeof G === 'undefined' || !G || !G.players || !G.started || G.over || isNetGuest()) return null;
+    if (typeof canResign !== 'function') return null;
+    const locals = G.players.filter(p => p && p.alive && !p.ai && !(typeof NET !== 'undefined' && NET && NET.active && NET.isRemoteSeat(p.idx)));
+    if (locals.length === 1 && canResign(locals[0])) return locals[0];
+    if (locals.length > 1) {
+      const c = G.players[G.cur];
+      if (c && locals.includes(c) && canResign(c)) return c;
+    }
+    return null;
+  }
+
+  function syncResignBtn() {
+    const rb = $('#btn-resign');
+    if (!rb) return;
+    const guest = isNetGuest();
+    const locals = (typeof G !== 'undefined' && G && G.players)
+      ? G.players.filter(p => p && p.alive && !p.ai && !(typeof NET !== 'undefined' && NET && NET.active && NET.isRemoteSeat(p.idx)))
+      : [];
+    const show = !guest && locals.length > 0 && G && G.started && !G.over;
+    rb.classList.toggle('hidden', !show);
+    if (!show) return;
+    const cand = getResignCandidate();
+    rb.disabled = !cand;
+    rb.title = cand
+      ? `${plainPname(cand)} 认输离场，按破产结算`
+      : '请在自己回合的掷骰前（或别人的回合）认输';
+  }
+
   function updateHUD() {
     $('#hud-round').textContent = G.maxRounds > 0
       ? `第 ${Math.min(G.round, G.maxRounds)} / ${G.maxRounds} 回合`
@@ -407,51 +508,78 @@ const ui = (() => {
     $('#pot-value').textContent = fmt(G.pot);
     const chip = $('#hud-season');
     if (chip) {
-      chip.innerHTML = G.season ? `${G.season.icon} ${G.season.name}` : '';
+      chip.innerHTML = G.season ? `${G.season.icon} ${esc(G.season.name)}` : '';
       chip.style.display = G.season ? '' : 'none';
     }
+    syncResignBtn();
   }
 
   function setActive(idx) {
-    $$('#players .pcard').forEach(el => el.classList.toggle('active', +el.dataset.idx === idx));
+    cardCache.forEach((c, pidx) => c.el.classList.toggle('active', pidx === idx));
     const p = G.players[idx];
-    $('#center-status').innerHTML = `<span style="color:${playerColor(p)}">${pname(p)}</span> 的回合`;
+    if (p) $('#center-status').innerHTML = `<span style="color:${playerColor(p)}">${safePname(p)}</span> 的回合`;
   }
 
+  let curPhaseRemote = false;
   function setPhase(phase, player) {
     const btn = $('#btn-roll');
     const status = $('#center-status');
     if (phase === 'preroll') {
       const human = !!(player && !player.ai);
-      /* 联机：不是本机掌控的人类座位（房主看客人 / 客人看别人）→ 按钮只作「等待 XX 掷骰」提示、不可点。
-       * 此前房主端按钮在客人回合可点 → 房主能替客人掷骰；客人端在所有人类回合都亮着。 */
+      /* 联机：不是本机掌控的人类座位（房主看客人 / 客人看别人）→ 按钮只作「等待 XX 掷骰」提示、不可点。 */
       let remote = false;
       if (human && NET.active) remote = NET.isHost ? NET.isRemoteSeat(player.idx) : (player.idx !== NET.mySeat);
+      curPhaseRemote = remote;
+      const locked = isActionLocked();
       btn.classList.toggle('show', human);
-      btn.disabled = remote;
+      btn.disabled = remote || locked;
       btn.classList.toggle('waiting-remote', remote);
-      btn.querySelector('span').textContent = remote ? `等待 ${pname(player)} 掷骰…` : '掷 骰 子';
+      btn.querySelector('span').textContent = remote ? `等待 ${plainPname(player)} 掷骰…` : '掷 骰 子';
       if (human && !remote) {
-        status.innerHTML = `<span style="color:${playerColor(player)}">${pname(player)}</span>，轮到你了！可先用道具`;
-        splash(`<img class="sp-ava" src="${charOf(player).avatarImg}" alt=""> 轮到 <span style="color:${playerColor(player)}">${pname(player)}</span> 出手！`);
+        status.innerHTML = `<span style="color:${playerColor(player)}">${safePname(player)}</span>，轮到你了！可先用道具`;
+        splash(`<img class="sp-ava" src="${charOf(player).avatarImg}" alt=""> 轮到 <span style="color:${playerColor(player)}">${safePname(player)}</span> 出手！`);
       } else if (human) {
-        status.innerHTML = `等待 <span style="color:${playerColor(player)}">${pname(player)}</span> 掷骰<span class="dots"><i>.</i><i>.</i><i>.</i></span>`;
-      } else {
-        status.innerHTML = `<span style="color:${playerColor(player)}">${pname(player)}</span> 思考中<span class="dots"><i>.</i><i>.</i><i>.</i></span>`;
+        status.innerHTML = `等待 <span style="color:${playerColor(player)}">${safePname(player)}</span> 掷骰<span class="dots"><i>.</i><i>.</i><i>.</i></span>`;
+      } else if (player) {
+        status.innerHTML = `<span style="color:${playerColor(player)}">${safePname(player)}</span> 思考中<span class="dots"><i>.</i><i>.</i><i>.</i></span>`;
       }
     } else if (phase === 'rolling') {
+      curPhaseRemote = false;
       btn.classList.remove('show', 'waiting-remote');
-      if (player) status.innerHTML = `<span style="color:${playerColor(player)}">${pname(player)}</span> 行动中<span class="dots"><i>.</i><i>.</i><i>.</i></span>`;
+      if (player) status.innerHTML = `<span style="color:${playerColor(player)}">${safePname(player)}</span> 行动中<span class="dots"><i>.</i><i>.</i><i>.</i></span>`;
     } else {
+      curPhaseRemote = false;
       btn.classList.remove('show', 'waiting-remote');
     }
     refreshPropChips();
+    syncResignBtn();
   }
 
   /* ================= 玩家面板 ================= */
+  let uiPropBusy = false;
+  function isActionLocked() {
+    return !!(typeof G !== 'undefined' && G && G.propBusy) || uiPropBusy || !!picking;
+  }
+
+  function syncActionLocks() {
+    const locked = isActionLocked();
+    const btn = $('#btn-roll');
+    if (btn && btn.classList.contains('show')) {
+      if (curPhaseRemote || btn.classList.contains('waiting-remote')) {
+        btn.disabled = true;
+      } else {
+        const canLocalRoll = isNetGuest() || !!rollResolver;
+        btn.disabled = locked || !canLocalRoll;
+      }
+    }
+    updatePlayers();
+    syncResignBtn();
+  }
+
   function buildPlayersPanel() {
     const wrap = $('#players');
     wrap.innerHTML = '';
+    cardCache.clear();
     G.players.forEach(p => {
       const c = charOf(p);
       const el = document.createElement('div');
@@ -461,17 +589,18 @@ const ui = (() => {
       const isMe = NET.active
         ? (NET.isHost ? p.idx === 0 : p.idx === NET.mySeat)
         : (!p.ai && !hotseat);
+      const safeTagName = esc(p.name || ('玩家' + (p.idx + 1)));
       const tag = p.ai ? '<i class="pc-ai">AI</i>'
-        : hotseat ? `<i class="pc-you">${p.name || ('玩家' + (p.idx + 1))}</i>`
-        : (isMe ? '<i class="pc-you">你</i>' : `<i class="pc-you">${p.name || '玩家'}</i>`);
+        : hotseat ? `<i class="pc-you">${safeTagName}</i>`
+        : (isMe ? '<i class="pc-you">你</i>' : `<i class="pc-you">${esc(p.name || '玩家')}</i>`);
       el.className = 'pcard' + (p.alive ? '' : ' dead') + (isMe ? ' me' : '');
       el.dataset.idx = p.idx;
       el.style.setProperty('--pc', c.color);
       el.innerHTML = `
         <div class="pc-top">
-          <div class="pc-avatar"><img src="${c.avatarImg}" alt="${c.name}" draggable="false"></div>
+          <div class="pc-avatar"><img src="${c.avatarImg}" alt="${esc(c.name)}" draggable="false"></div>
           <div class="pc-info">
-            <div class="pc-name">${c.name}${tag}</div>
+            <div class="pc-name">${esc(c.name)}${tag}</div>
             <div class="pc-cash" data-cash>${fmt(p.money)}</div>
           </div>
           <div class="pc-badges"></div>
@@ -480,58 +609,170 @@ const ui = (() => {
         <div class="pc-lands"><span class="pc-lands-count" data-lands>0</span> 处产业<span class="pc-dots" data-dots></span>
           <span class="pc-worth" data-worth title="净资产 = 现金 + 地产市值（含建筑）+ 道具半价；回合上限模式按此排名">资产 $0</span></div>`;
       wrap.appendChild(el);
+      cardCache.set(p.idx, {
+        el,
+        worthEl: $('[data-worth]', el),
+        cashEl: $('[data-cash]', el),
+        landsEl: $('[data-lands]', el),
+        dotsEl: $('[data-dots]', el),
+        badgesEl: $('.pc-badges', el),
+        propsEl: $('.pc-props', el),
+        dotsKey: null,
+        badgesKey: null,
+        invKey: null,
+        worthText: '',
+        landsText: '',
+      });
     });
     updatePlayers();
   }
 
-    const lastMoney = {};
+  const lastMoney = {};
+  function cancelCashTween(el) {
+    if (!el) return;
+    const prev = cashTweens.get(el);
+    if (prev) {
+      if (prev.raf) cancelAnimationFrame(prev.raf);
+      if (prev.timer) clearTimeout(prev.timer);
+      cashTweens.delete(el);
+    }
+    el.classList.remove('cash-up', 'cash-down');
+  }
   function tweenCash(el, from, to) {
+    cancelCashTween(el);
     const t0 = performance.now(), dur = 520;
     el.classList.add(to > from ? 'cash-up' : 'cash-down');
-    setTimeout(() => el.classList.remove('cash-up', 'cash-down'), 900);
+    const state = { raf: 0, timer: 0 };
+    state.timer = setTimeout(() => {
+      el.classList.remove('cash-up', 'cash-down');
+      state.timer = 0;
+    }, 900);
+    cashTweens.set(el, state);
     (function step(now) {
+      if (cashTweens.get(el) !== state) return;
       const k = Math.min(1, (now - t0) / dur);
       const e = 1 - Math.pow(1 - k, 3);
       const bound = Math.max(Math.abs(from), Math.abs(to));
       const v = from + (to - from) * e;
       el.textContent = fmt(Math.round(Math.max(-bound, Math.min(bound, v))));
-      if (k < 1) requestAnimationFrame(step);
+      if (k < 1) state.raf = requestAnimationFrame(step);
+      else state.raf = 0;
     })(t0);
   }
-  function updatePlayers() {
-    /* 净资产领跑者（存活者中最高）：回合上限模式的真实胜负线，此前面板只显示现金 + 产业数，领先者不可见 */
-    let leadIdx = -1, leadWorth = -Infinity;
-    if (typeof netWorth === 'function') {
-      G.players.forEach(p => { if (p.alive) { const w = netWorth(p); if (w > leadWorth) { leadWorth = w; leadIdx = p.idx; } } });
+
+  function propIsActiveBuff(key, p) {
+    if (!p) return false;
+    if (key === 'shield') return !!p.shield;
+    if (key === 'insurance') return !!p.insurance;
+    if (key === 'bailiff') return !!p.bailiff;
+    if (key === 'piggy') return !!p.piggy;
+    if (key === 'dice') return p.forcedDice != null;
+    return false;
+  }
+
+  function updateHudMe(localUsableProps) {
+    const pill = $('#hud-me');
+    const toggle = $('#side-toggle');
+    const lp = getLocalHudPlayer();
+    if (pill) {
+      if (!lp || !G || !G.started) {
+        pill.classList.add('hidden');
+      } else {
+        pill.classList.remove('hidden');
+        pill.style.setProperty('--pc', playerColor(lp));
+        const propBadge = localUsableProps > 0 ? `<span class="hm-prop">🧰${localUsableProps}</span>` : '';
+        const html = `<i class="hm-dot"></i><span>${fmt(lp.money)}</span>${propBadge}`;
+        if (pill._lastHtml !== html) { pill.innerHTML = html; pill._lastHtml = html; }
+        pill.classList.toggle('poor', lp.money < 3000);
+        pill.classList.toggle('ready', localUsableProps > 0);
+      }
     }
+    if (toggle) {
+      toggle.classList.toggle('has-alert', !isSideOpen() && (localUsableProps > 0 || unreadChat));
+    }
+  }
+
+  function updatePlayers() {
+    if (typeof G === 'undefined' || !G || !G.players) return;
+    /* 单次遍历 40 格汇总每位玩家的产业数与色块（替代原先每位玩家多次 filter/map 40 格） */
+    const landCounts = {};
+    const propDotHtml = {};
+    const propDotKey = {};
+    for (let i = 0; i < BOARD.length; i++) {
+      const st = G.tiles[i];
+      if (!st || st.owner == null) continue;
+      const o = st.owner;
+      landCounts[o] = (landCounts[o] || 0) + 1;
+      const t = BOARD[i];
+      if (t.type === 'prop') {
+        propDotKey[o] = (propDotKey[o] || '') + i + ',';
+        propDotHtml[o] = (propDotHtml[o] || '') + `<i style="background:${GROUPS[t.group].color}" title="${esc(t.name)}"></i>`;
+      }
+    }
+
+    /* 净资产领跑者（存活者中最高）：单次计算缓存，避免同一玩家重复调用 netWorth() */
+    let leadIdx = -1, leadWorth = -Infinity;
+    const worthMap = {};
+    const aliveCnt = alivePlayers().length;
+    if (typeof netWorth === 'function') {
+      G.players.forEach(p => {
+        const w = netWorth(p);
+        worthMap[p.idx] = w;
+        if (p.alive && w > leadWorth) { leadWorth = w; leadIdx = p.idx; }
+      });
+    }
+
+    const locked = isActionLocked();
+    const allowPropsNow = phaseAllowsProps() && !locked;
+    const localPlayer = getLocalHudPlayer();
+    let localUsableProps = 0;
+
     G.players.forEach(p => {
-      const el = $(`.pcard[data-idx="${p.idx}"]`);
-      if (!el) return;
-      const worthEl = $('[data-worth]', el);
-      if (worthEl && typeof netWorth === 'function') {
-        const isLead = p.alive && p.idx === leadIdx && alivePlayers().length > 1;
-        worthEl.textContent = (isLead ? '👑 ' : '') + '资产 ' + fmt(netWorth(p));
+      let cc = cardCache.get(p.idx);
+      if (!cc) {
+        const el = $(`.pcard[data-idx="${p.idx}"]`);
+        if (!el) return;
+        cc = {
+          el,
+          worthEl: $('[data-worth]', el),
+          cashEl: $('[data-cash]', el),
+          landsEl: $('[data-lands]', el),
+          dotsEl: $('[data-dots]', el),
+          badgesEl: $('.pc-badges', el),
+          propsEl: $('.pc-props', el),
+          dotsKey: null, badgesKey: null, invKey: null, worthText: '', landsText: '',
+        };
+        cardCache.set(p.idx, cc);
+      }
+      const { el, worthEl, cashEl, landsEl, dotsEl, badgesEl, propsEl } = cc;
+      if (worthEl && worthMap[p.idx] !== undefined) {
+        const isLead = p.alive && p.idx === leadIdx && aliveCnt > 1;
+        const wt = (isLead ? '👑 ' : '') + '资产 ' + fmt(worthMap[p.idx]);
+        if (wt !== cc.worthText) { worthEl.textContent = wt; cc.worthText = wt; }
         worthEl.classList.toggle('lead', isLead);
       }
-      const cashEl = $('[data-cash]', el);
-      if (lastMoney[p.idx] !== undefined && lastMoney[p.idx] !== p.money && !p._skipTween) {
-        tweenCash(cashEl, lastMoney[p.idx], p.money);
-      } else {
-        cashEl.textContent = fmt(p.money);
+      if (cashEl) {
+        if (lastMoney[p.idx] !== undefined && lastMoney[p.idx] !== p.money && !p._skipTween) {
+          tweenCash(cashEl, lastMoney[p.idx], p.money);
+        } else if (lastMoney[p.idx] !== p.money || !cashTweens.has(cashEl)) {
+          cancelCashTween(cashEl);
+          cashEl.textContent = fmt(p.money);
+        }
+        lastMoney[p.idx] = p.money;
+        cashEl.classList.toggle('poor', p.money < 3000);
       }
-      lastMoney[p.idx] = p.money;
-      $('[data-cash]', el).classList.toggle('poor', p.money < 3000);
-      $('[data-lands]', el).textContent = BOARD.filter((t, i) => G.tiles[i].owner === p.idx).length;
-      const dots = BOARD.map((t, i) => ({ t, i })).filter(x => x.t.type === 'prop' && G.tiles[x.i].owner === p.idx)
-        .map(x => `<i style="background:${GROUPS[x.t.group].color}" title="${x.t.name}"></i>`).join('');
-      $('[data-dots]', el).innerHTML = dots;
+      const lt = String(landCounts[p.idx] || 0);
+      if (landsEl && lt !== cc.landsText) { landsEl.textContent = lt; cc.landsText = lt; }
+      const dKey = propDotKey[p.idx] || '';
+      if (dotsEl && dKey !== cc.dotsKey) { dotsEl.innerHTML = propDotHtml[p.idx] || ''; cc.dotsKey = dKey; }
+
       const badges = [];
       if (!p.alive) badges.push('<span class="bd bd-dead">💀 破产</span>');
       else {
         if (p.inJail) badges.push('<span class="bd bd-jail" title="羁押中：无法行动，交保释金 / 用出狱许可证 / 蹲满回合可出狱">⛓ 羁押中</span>');
         if (p.detained) badges.push('<span class="bd bd-jail" title="行政拘留中：下回合暂停行动，不可保释">🚔 拘留中</span>');
         if (p.custody) badges.push('<span class="bd bd-jail bd-psa" title="净化心灵管控中：回合自动跳过，视频/倒计时结束后归队">🧘 净化中</span>');
-        if (p.honorTag) badges.push(`<span class="bd bd-dishonor" title="诚信档案：上局逃避净化视频，本局初始资金 −20%">🚫 ${p.honorTag}</span>`);
+        if (p.honorTag) badges.push(`<span class="bd bd-dishonor" title="诚信档案：上局逃避净化视频，本局初始资金 −20%">🚫 ${esc(p.honorTag)}</span>`);
         if (p.shield) badges.push('<span class="bd bd-glow" title="护身符生效：下一次应付租金免付">🧿</span>');
         if (p.insurance) badges.push('<span class="bd bd-glow" title="保险单生效：名下建筑下一次被拆迁令/市政施工拆除时层数不减">📋</span>');
         if (p.bailiff) badges.push('<span class="bd bd-glow" title="强制收租令待发：下一次收到租金时，租客的护身符失效仍须付租">📢</span>');
@@ -540,32 +781,76 @@ const ui = (() => {
         if (p.bailCards > 0) badges.push(`<span class="bd" title="出狱许可证×${p.bailCards}">🎫${p.bailCards}</span>`);
       }
       el.classList.toggle('dead', !p.alive);
-      $('.pc-badges', el).innerHTML = badges.join('');
+      const bHtml = badges.join('');
+      if (badgesEl && bHtml !== cc.badgesKey) { badgesEl.innerHTML = bHtml; cc.badgesKey = bHtml; }
+
       /* 棋子显隐跟随羁押 / 净化管控状态（出狱 / 联机 sync 快照后自动恢复；押送中 riding 状态由 rideStart/rideEnd 自管） */
       const tok = tokenEls.get(p.idx);
       if (tok && p.alive && !tok.classList.contains('riding')) {
         tok.classList.toggle('custody', !!p.inJail || !!p.custody);
       }
-      const pr = $('.pc-props', el);
-      if (!p.alive) { pr.innerHTML = ''; return; }
-      const chips = Object.keys(PROPS).map(k => {
-        const n = p.props[k] || 0;
-        if (n <= 0) return '';
-        /* 联机客人端只能点自己座位的道具（此前所有人类座位的道具在客人端都亮着，点了也被房主丢弃，纯误导） */
-        const mineOnGuest = !window.__netGuest || (NET.active && p.idx === NET.mySeat);
-        let usable = !p.ai && p.alive && phaseAllowsProps() && isMyPreRoll(p) && mineOnGuest
-          && (!window.__seatCheck || window.__seatCheck(p));
-        /* 目标型道具：场上没有合法目标时预置灰（清障车无路障 / 施工令无可加层地 / 窃贼卡无库存对手 / 诬陷卡无可押对手；路障/拆迁令顺带补齐） */
-        if (usable && !propHasTarget(k, p)) usable = false;
-        const title = `${PROPS[k].name}：${PROPS[k].desc}${PROPS[k].counter ? '（' + PROPS[k].counter + '）' : ''}`;
-        return `<button class="pchip" data-prop="${k}" data-rarity="${PROPS[k].rarity || 1}" ${usable ? '' : 'disabled'} title="${title}">${PROPS[k].icon}<b>${n}</b></button>`;
-      }).join('');
-      pr.innerHTML = chips || '<span class="pc-noprop">暂无道具 · 踩「道具商店」可购买</span>';
+
+      if (!propsEl) return;
+      if (!p.alive) {
+        if (cc.invKey !== '__dead__') { propsEl.innerHTML = ''; cc.invKey = '__dead__'; }
+        return;
+      }
+
+      /* 道具栏增量更新：仅当持有的道具清单/数量变化时重建 DOM；仅可用状态变化时原地改 disabled/title，
+       * 杜绝每轮刷新销毁按钮导致点击中断与悬浮提示闪烁 */
+      const owned = [];
+      let invKey = '';
+      for (const k of Object.keys(PROPS)) {
+        const n = (p.props && p.props[k]) || 0;
+        if (n > 0) { owned.push([k, n]); invKey += k + ':' + n + ';'; }
+      }
+      if (!owned.length) {
+        if (cc.invKey !== '__empty__') {
+          propsEl.innerHTML = '<span class="pc-noprop">暂无道具 · 踩「道具商店」可购买</span>';
+          cc.invKey = '__empty__';
+        }
+        return;
+      }
+
+      const mineOnGuest = !isNetGuest() || (typeof NET !== 'undefined' && NET && NET.active && p.idx === NET.mySeat);
+      const baseUsable = !p.ai && p.alive && allowPropsNow && isMyPreRoll(p) && mineOnGuest
+        && (!window.__seatCheck || window.__seatCheck(p));
+
+      const evalProp = (k) => {
+        let usable = baseUsable;
+        let reason = '';
+        if (usable && propIsActiveBuff(k, p)) { usable = false; reason = '（当前已生效，无需重复使用）'; }
+        else if (usable && !propHasTarget(k, p)) { usable = false; reason = '（场上暂无合法目标）'; }
+        if (usable && localPlayer && p.idx === localPlayer.idx) localUsableProps++;
+        const title = `${PROPS[k].name}：${PROPS[k].desc}${PROPS[k].counter ? '（' + PROPS[k].counter + '）' : ''}${reason}`;
+        return { usable, title };
+      };
+
+      if (invKey !== cc.invKey) {
+        propsEl.innerHTML = owned.map(([k, n]) => {
+          const { usable, title } = evalProp(k);
+          return `<button class="pchip" type="button" data-prop="${k}" data-rarity="${PROPS[k].rarity || 1}" ${usable ? '' : 'disabled'} title="${esc(title)}">${PROPS[k].icon}<b>${n}</b></button>`;
+        }).join('');
+        cc.invKey = invKey;
+      } else {
+        const btns = propsEl.querySelectorAll('.pchip');
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i];
+          const k = b.dataset.prop;
+          if (!PROPS[k]) continue;
+          const { usable, title } = evalProp(k);
+          if (b.disabled !== !usable) b.disabled = !usable;
+          if (b.title !== title) b.title = title;
+        }
+      }
     });
+
+    updateHudMe(localUsableProps);
+    syncResignBtn();
     if (shopOpen && shopOpen.refresh) { try { shopOpen.refresh(); } catch (e) { /* ignore */ } }
   }
 
-  function phaseAllowsProps() { return $('#btn-roll').classList.contains('show'); }
+  function phaseAllowsProps() { const b = $('#btn-roll'); return !!(b && b.classList.contains('show')); }
   function isMyPreRoll(p) { return G.players[G.cur] === p; }
   function refreshPropChips() { updatePlayers(); }
 
@@ -610,59 +895,69 @@ const ui = (() => {
       .map(k => `${PROPS[k].icon}×${q.props[k]}`).join(' ') || '空';
     const choices = cands.map(q => ({
       v: q.idx, kind: 'ghost',
-      label: `<span class="pp-row"><img src="${charOf(q).avatarImg}" alt=""><b style="color:${playerColor(q)}">${pname(q)}</b>` +
+      label: `<span class="pp-row"><img src="${charOf(q).avatarImg}" alt=""><b style="color:${playerColor(q)}">${safePname(q)}</b>` +
         (key === 'thief' ? `<span class="pp-inv">${inv(q)}</span>` : `<span class="pp-inv">${fmt(q.money)}</span>`) + '</span>',
     }));
     choices.push({ v: null, label: '取消', kind: 'ghost' });
     return choice({
-      title: `${P.icon || ''} ${P.name || '选择目标'}`,
+      title: `${P.icon || ''} ${esc(P.name || '选择目标')}`,
       html: `<p>${key === 'thief' ? '选择要下手的对手（随机偷走其库存 1 件，偷不到窃贼卡）' : '选择要诬陷的对手（立即被警车押送入狱）'}</p>`,
       choices,
+      cancelValue: null,
     });
   }
 
   /* 道具点击（事件委托） */
   document.addEventListener('click', async (e) => {
     const chip = e.target.closest('.pchip');
-    if (!chip || chip.disabled) return;
-    const idx = +chip.closest('.pcard').dataset.idx;
+    if (!chip || chip.disabled || isActionLocked()) return;
+    const card = chip.closest('.pcard');
+    if (!card) return;
+    const idx = +card.dataset.idx;
     const p = G.players[idx];
     const key = chip.dataset.prop;
+    if (!p || !PROPS[key]) return;
     SFX.click();
     const PICK_HINT = { block: '🚧 选择放置路障的格子', demo: '💣 选择要拆除的对手建筑', sweeper: '🚛 选择要拆除的路障', rush: '🏗️ 选择要加急施工的自有地块' };
-    if (window.__netGuest) {
-      /* 联机客人：选格/选人类道具先在本地点选目标，再把目标上报房主校验执行（随机结果只在房主侧产生） */
-      const f = propTargetFilter(key, p);
-      if (f) {
-        const t = await pickTile(f, PICK_HINT[key]);
-        if (t == null) return;
-        NET.toHost({ t: 'prop', key, idx: p.idx, arg: t });
+    uiPropBusy = true;
+    syncActionLocks();
+    try {
+      if (isNetGuest()) {
+        /* 联机客人：选格/选人类道具先在本地点选目标，再把目标上报房主校验执行（随机结果只在房主侧产生） */
+        const f = propTargetFilter(key, p);
+        if (f) {
+          const t = await pickTile(f, PICK_HINT[key]);
+          if (t == null) return;
+          NET.toHost({ t: 'prop', key, idx: p.idx, arg: t });
+        } else if (propNeedsPlayer(key)) {
+          const t = await pickPlayer(key, p);
+          if (t == null) return;
+          NET.toHost({ t: 'prop', key, idx: p.idx, arg: t });
+        } else {
+          NET.toHost({ t: 'prop', key, idx: p.idx });
+        }
+        return;
+      }
+      const gid = G.gameId;
+      if (key === 'dice') {
+        const v = await numberPicker();
+        if (v == null || gid !== G.gameId) return;
+        await useProp(gid, p, 'dice', v);
+      } else if (propTargetFilter(key, p)) {
+        const t = await pickTile(propTargetFilter(key, p), PICK_HINT[key]);
+        if (t == null || gid !== G.gameId) return;
+        await useProp(gid, p, key, t);
       } else if (propNeedsPlayer(key)) {
         const t = await pickPlayer(key, p);
-        if (t == null) return;
-        NET.toHost({ t: 'prop', key, idx: p.idx, arg: t });
+        if (t == null || gid !== G.gameId) return;
+        await useProp(gid, p, key, t);
       } else {
-        NET.toHost({ t: 'prop', key, idx: p.idx });
+        await useProp(gid, p, key);
       }
-      return;
+    } finally {
+      uiPropBusy = false;
+      syncActionLocks();
     }
-    const gid = G.gameId;
-    if (key === 'dice') {
-      const v = await numberPicker();
-      if (v == null || gid !== G.gameId) return;
-      await useProp(gid, p, 'dice', v);
-    } else if (propTargetFilter(key, p)) {
-      const t = await pickTile(propTargetFilter(key, p), PICK_HINT[key]);
-      if (t == null || gid !== G.gameId) return;
-      await useProp(gid, p, key, t);
-    } else if (propNeedsPlayer(key)) {
-      const t = await pickPlayer(key, p);
-      if (t == null || gid !== G.gameId) return;
-      await useProp(gid, p, key, t);
-    } else {
-      await useProp(gid, p, key);
-    }
-    ui.updatePlayers();
   });
 
   /* ================= CSS 3D 骰子 ================= */
@@ -675,7 +970,8 @@ const ui = (() => {
     for (let n = 1; n <= 6; n++) {
       const f = document.createElement('div');
       f.className = `df df${n}`;
-      f.style.backgroundImage = `url(assets/img/dice${n}.png)`;
+      const diceUrl = window.A ? A(`assets/img/dice${n}.png`) : `assets/img/dice${n}.png`;
+      f.style.backgroundImage = `url("${diceUrl}")`;
       d.appendChild(f);
     }
     d.parentElement.classList.remove('rolling');
@@ -709,7 +1005,7 @@ const ui = (() => {
   }
 
   function waitRoll() {
-    return new Promise(res => { rollResolver = res; });
+    return new Promise(res => { rollResolver = res; syncActionLocks(); });
   }
   /* 是否正在等待人类掷骰（game.js canResign 用：只有这个窗口 + 别人的回合允许认输） */
   function rollPending() { return !!rollResolver; }
@@ -721,15 +1017,18 @@ const ui = (() => {
     }
   }
   function tryFireRoll() {
-    if (rollResolver && !$('#btn-roll').disabled && $('#btn-roll').classList.contains('show')) {
+    if (isActionLocked()) return;
+    const btn = $('#btn-roll');
+    if (rollResolver && btn && !btn.disabled && btn.classList.contains('show')) {
       const r = rollResolver; rollResolver = null;
-      $('#btn-roll').disabled = true;
+      btn.disabled = true;
       SFX.click();
       r(1 + rnd(6));
     }
   }
   /* 房主代远程座位掷骰（客人发来 roll 指令）：不受本机按钮 disabled 状态限制，但只在轮到该座位且正等待掷骰时生效 */
   function fireRemoteRoll(seat) {
+    if (isActionLocked()) return false;
     if (!rollResolver || !G.players[G.cur] || G.players[G.cur].idx !== seat) return false;
     const r = rollResolver; rollResolver = null;
     const btn = $('#btn-roll');
@@ -741,8 +1040,9 @@ const ui = (() => {
 
   /* ================= 飘字 / 提示 ================= */
   function moneyFloat(p, delta) {
+    if (delta === 0 || is3d()) { updatePlayers(); return; }   /* 3D 模式下 #tokens 隐藏，DOM 飘字会落在 (0,-6)；3D 飘字由 V3D.moneyFloat 负责 */
     const el = tokenEls.get(p.idx);
-    if (!el || delta === 0) { updatePlayers(); return; }
+    if (!el) { updatePlayers(); return; }
     const m = el.getBoundingClientRect();
     floatText(m.left + m.width / 2, m.top - 6, (delta > 0 ? '+' : '-') + '$' + Math.abs(delta).toLocaleString('en-US'), delta > 0 ? '#3ddc84' : '#ff6b6b');
     updatePlayers();
@@ -771,7 +1071,7 @@ const ui = (() => {
     if (!root) return;
     const d = document.createElement('div');
     d.className = 'toast';
-    d.innerHTML = `<span class="t-ico">${icon}</span><span class="t-txt">${text}</span>`;
+    d.innerHTML = `<span class="t-ico">${esc(icon)}</span><span class="t-txt">${esc(text)}</span>`;
     root.appendChild(d);
     while (root.children.length > 3) root.firstChild.remove();
     setTimeout(() => { d.classList.add('out'); setTimeout(() => d.remove(), 350); }, 2300);
@@ -798,7 +1098,7 @@ const ui = (() => {
     const mySeq = ++NT.seq;
     const n = document.createElement('span');
     n.className = 'nt-msg'; n.id = 'nt-msg';
-    n.innerHTML = text;
+    n.innerHTML = esc(text);
     if (view) { view.innerHTML = ''; view.appendChild(n); }
     bar.classList.remove('idle');
     if (!loop) { bar.classList.add('flash'); setTimeout(() => bar.classList.remove('flash'), 650); }
@@ -859,12 +1159,14 @@ const ui = (() => {
   function log(html, kind = 'info') {
     const feed = $('#log-feed');
     if (!feed) return;   // 对局界面未挂载（菜单期 / 冒烟桩）时静默
+    /* 仅当用户本来就在底部附近时自动滚底：向上翻阅旧战报时不被新日志强行拉回 */
+    const nearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 40;
     const d = document.createElement('div');
     d.className = 'logline lk-' + kind;
     d.innerHTML = `<span class="li">${LOG_ICON[kind] || '・'}</span><span>${html}</span>`;
     feed.appendChild(d);
     while (feed.children.length > 80) feed.firstChild.remove();
-    feed.scrollTop = feed.scrollHeight;
+    if (nearBottom) feed.scrollTop = feed.scrollHeight;
   }
 
   /* ================= 弹窗系统 ================= */
@@ -882,32 +1184,79 @@ const ui = (() => {
       + '.lb-rk.top1{color:#ffd76a}.lb-rk.top2{color:#cfd8e3}.lb-rk.top3{color:#e8a56b}';
     document.head.appendChild(st);
   }
-  function buildModal(inner, cls = '') {
+  function buildModal(inner, cls = '', opts = {}) {
     const root = $('#modal-root');
+    const prevFocus = document.activeElement;
     const wrap = document.createElement('div');
     wrap.className = 'modal-mask ' + cls;
-    wrap.innerHTML = `<div class="modal">${inner}</div>`;
+    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" tabindex="-1">${inner}</div>`;
     root.appendChild(wrap);
-    requestAnimationFrame(() => wrap.classList.add('show'));
+    requestAnimationFrame(() => {
+      wrap.classList.add('show');
+      const dlg = $('.modal', wrap);
+      if (dlg) {
+        const focusEl = dlg.querySelector('button:not([disabled]), input:not([disabled]), select:not([disabled])') || dlg;
+        try { focusEl.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      }
+    });
     modalOpen++;
-    return {
+    let closed = false;
+    const entry = {
       el: wrap,
-      close() { modalOpen--; wrap.classList.remove('show'); setTimeout(() => wrap.remove(), 240); },
+      dismissible: !!opts.dismissible,
+      dismiss() {
+        if (closed) return;
+        if (typeof opts.onDismiss === 'function') opts.onDismiss();
+        else apiObj.close();
+      },
+      close() { apiObj.close(); },
     };
+    modalStack.push(entry);
+    const apiObj = {
+      el: wrap,
+      isClosed() { return closed; },
+      close() {
+        if (closed) return;
+        closed = true;
+        modalOpen = Math.max(0, modalOpen - 1);
+        const i = modalStack.indexOf(entry);
+        if (i >= 0) modalStack.splice(i, 1);
+        wrap.style.pointerEvents = 'none';
+        wrap.classList.remove('show');
+        setTimeout(() => wrap.remove(), 240);
+        if (!modalStack.length && prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+          try { prevFocus.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+        }
+      },
+    };
+    if (opts.dismissible) {
+      wrap.addEventListener('click', (e) => {
+        if (e.target === wrap) entry.dismiss();
+      });
+    }
+    return apiObj;
   }
 
-  function choice({ title, html, choices }) {
+  function choice({ title, html, choices, cancelValue }) {
     return new Promise(res => {
+      let settled = false;
+      const finish = (v) => {
+        if (settled) return;
+        settled = true;
+        m.close();
+        res(v);
+      };
+      const hasCancel = cancelValue !== undefined;
       const m = buildModal(`
         <div class="m-title">${title}</div>
         <div class="m-body">${html}</div>
-        <div class="m-actions"></div>`);
+        <div class="m-actions"></div>`, '', hasCancel ? { dismissible: true, onDismiss: () => finish(cancelValue) } : {});
       const act = $('.m-actions', m.el);
       choices.forEach(c => {
         const b = document.createElement('button');
         b.className = 'btn btn-' + (c.kind || 'ghost');
         b.innerHTML = c.label;
-        b.onclick = () => { SFX.click(); m.close(); res(c.v); };
+        b.onclick = () => { if (settled) return; SFX.click(); finish(c.v); };
         act.appendChild(b);
       });
     });
@@ -916,8 +1265,7 @@ const ui = (() => {
   /* 抽卡全屏过场（26 卡主题） */
   function showCard(card, kind, player) {
     return new Promise(res => {
-      /* 自动收起：AI 的卡；以及房主端看到的「联机客人」的卡——客人在自己屏幕确认，房主不该替他按确认才放行整桌
-       * （此前 player.ai=false 的远程座位让房主必须逐张点掉客人的卡，否则回合流卡住） */
+      /* 自动收起：AI 的卡；以及房主端看到的「联机客人」的卡——客人在自己屏幕确认，房主不该替他按确认才放行整桌 */
       const remoteHuman = !player.ai && NET.active && NET.isHost && player.idx != null && NET.isRemoteSeat(player.idx);
       const isAI = player.ai || remoteHuman;
       const cut = card.cut || { fx: 'pulse', bg: 'gold' };
@@ -939,39 +1287,50 @@ const ui = (() => {
       const root = document.createElement('div');
       root.id = 'cutscene';
       root.className = 'cs-card cs-bg-' + (cut.bg || 'gold');
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-modal', 'true');
       root.innerHTML = `
         ${rain}
         <div class="cs-inner">
           <div class="cs-label">${label}</div>
           <div class="cs-big fx-${cut.fx || 'pulse'}">${arrow}<span class="cs-emoji">${cut.sprite || card.icon}</span></div>
-          <div class="cs-ctitle">${card.title}</div>
-          <div class="cs-cdesc">${card.desc}</div>
-          <div class="cs-player">→ <b style="color:${playerColor(player)}">${pname(player)}</b>${kind === 'chance' ? '' : ' · 全场新闻'}</div>
+          <div class="cs-ctitle">${esc(card.title)}</div>
+          <div class="cs-cdesc">${esc(card.desc)}</div>
+          <div class="cs-player">→ <b style="color:${playerColor(player)}">${safePname(player)}</b>${kind === 'chance' ? '' : ' · 全场新闻'}</div>
           <button class="btn btn-primary" id="cs-ok">确 认</button>
         </div>`;
       document.body.appendChild(root);
       requestAnimationFrame(() => root.classList.add('show'));
       SFX.card();
       let done = false;
+      let autoT = 0;
+      let sfxT = 0;
       const onKey = (e) => {
-        if (e.code === 'Space' || e.code === 'Enter') {
+        if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
           e.preventDefault(); e.stopPropagation();
           SFX.click(); finish();
         }
       };
-      const finish = () => {
+      const finish = (immediate) => {
         if (done) return;
         done = true;
+        activeCutscenes.delete(abortMe);
+        if (autoT) { clearTimeout(autoT); autoT = 0; }
+        if (sfxT) { clearTimeout(sfxT); sfxT = 0; }
         document.removeEventListener('keydown', onKey, true);
-        root.classList.remove('show');
-        setTimeout(() => root.remove(), 320);
+        if (immediate) { root.remove(); }
+        else { root.classList.remove('show'); setTimeout(() => root.remove(), 320); }
         res();
       };
-      $('#cs-ok', root).onclick = (e) => { e.stopPropagation(); SFX.click(); finish(); };
-      root.onclick = (e) => { if (e.target === root) { SFX.click(); finish(); } };
+      const abortMe = () => finish(true);
+      activeCutscenes.add(abortMe);
+      $('#cs-ok', root).onclick = (e) => { e.stopPropagation(); SFX.click(); finish(false); };
+      root.onclick = (e) => { if (e.target === root) { SFX.click(); finish(false); } };
       document.addEventListener('keydown', onKey, true);
-      if (isAI) setTimeout(finish, 2700 / Math.max(1, G.speed * 0.8));
-      setTimeout(() => {
+      if (isAI) autoT = setTimeout(() => finish(false), 2700 / Math.max(1, G.speed * 0.8));
+      sfxT = setTimeout(() => {
+        sfxT = 0;
+        if (done) return;
         if (card.money > 0 || card.global > 0 || card.potWin || card.mostBuilds > 0) SFX.win();
         else if (card.money < 0 || card.global < 0 || card.mostBuilds < 0) SFX.pay();
       }, 480);
@@ -1011,6 +1370,8 @@ const ui = (() => {
       const c = charOf(player);
       const root = document.createElement('div');
       root.id = 'cutscene';
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-modal', 'true');
       root.innerHTML = `
         <div class="cs-strobe strobe-r"></div>
         <div class="cs-strobe strobe-b"></div>
@@ -1020,8 +1381,8 @@ const ui = (() => {
             <img class="cs-pose" src="${c.poseHit || c.avatarImg}" alt="" draggable="false">
             <div class="cs-texts">
               <div class="cs-title">现 场 逮 捕 ！</div>
-              <div class="cs-name" style="color:${c.color}">${c.name}</div>
-              <div class="cs-sub">🚨 ${reason || "涉嫌非法飙车 · 押送监狱服刑"}</div>
+              <div class="cs-name" style="color:${c.color}">${safePname(player)}</div>
+              <div class="cs-sub">🚨 ${esc(reason || "涉嫌非法飙车 · 押送监狱服刑")}</div>
             </div>
           </div>
           <div class="cs-skip">点击任意处或按空格跳过</div>
@@ -1030,23 +1391,29 @@ const ui = (() => {
       requestAnimationFrame(() => root.classList.add('show'));
       SFX.siren();
       let done = false;
+      let autoT = 0;
       const onKey = (e) => {
-        if (e.code === 'Space' || e.code === 'Enter') {
+        if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
           e.preventDefault(); e.stopPropagation();
-          finish();
+          finish(false);
         }
       };
-      const finish = () => {
+      const onClick = () => finish(false);
+      const finish = (immediate) => {
         if (done) return;
         done = true;
+        activeCutscenes.delete(abortMe);
+        if (autoT) { clearTimeout(autoT); autoT = 0; }
         document.removeEventListener('keydown', onKey, true);
-        document.removeEventListener('click', finish, true);
-        root.classList.remove('show');
-        setTimeout(() => root.remove(), 350);
+        document.removeEventListener('click', onClick, true);
+        if (immediate) { root.remove(); }
+        else { root.classList.remove('show'); setTimeout(() => root.remove(), 350); }
         res();
       };
-      setTimeout(finish, 2600 / Math.max(1, G.speed * 0.8));
-      document.addEventListener('click', finish, true);
+      const abortMe = () => finish(true);
+      activeCutscenes.add(abortMe);
+      autoT = setTimeout(() => finish(false), 2600 / Math.max(1, G.speed * 0.8));
+      document.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKey, true);
     });
   }
@@ -1059,7 +1426,7 @@ const ui = (() => {
     const d = document.createElement('div');
     if (kind === 'police') {
       d.className = 'ride ride-police';
-      d.innerHTML = POLICE_SVG + `<div class="ride-tag">${pname(p)} 收押中</div>`;
+      d.innerHTML = POLICE_SVG + `<div class="ride-tag">${safePname(p)} 收押中</div>`;
       el.classList.add('custody');   // 押送途中不展示人物，只剩警车 + 头顶提示语
     } else {
       d.className = 'ride ride-plane';
@@ -1089,23 +1456,48 @@ const ui = (() => {
     el.classList.toggle('custody', !!hidden);
   }
 
-  /* 数字选择（遥控骰子） */
+  /* 数字选择（遥控骰子；支持键盘 1–6 快选与 Esc 取消） */
   function numberPicker() {
     return new Promise(res => {
+      let settled = false;
+      const cleanupKey = () => {
+        if (numPickerKeyFn) { document.removeEventListener('keydown', numPickerKeyFn, true); numPickerKeyFn = null; }
+      };
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        cleanupKey();
+        m.close();
+        res(v);
+      };
       const m = buildModal(`
         <div class="m-title">🔮 遥控骰子</div>
-        <div class="m-body">选择下一次掷出的点数：</div>
+        <div class="m-body">选择下一次掷出的点数（可按数字键 1–6）：</div>
         <div class="dice-pick"></div>
-        <div class="m-actions center"><button class="btn btn-ghost" id="np-cancel">取消</button></div>`, 'nomax');
+        <div class="m-actions center"><button class="btn btn-ghost" id="np-cancel">取消</button></div>`,
+        'nomax', { dismissible: true, onDismiss: () => done(null) });
       const row = $('.dice-pick', m.el);
       for (let n = 1; n <= 6; n++) {
         const b = document.createElement('button');
         b.className = 'dp-btn';
+        b.type = 'button';
+        b.setAttribute('aria-label', '选择点数 ' + n);
         b.innerHTML = `<img src="${window.A ? A(`assets/img/dice${n}.png`) : `assets/img/dice${n}.png`}" alt="${n}">`;
-        b.onclick = () => { m.close(); res(n); };
+        b.onclick = () => { SFX.click(); done(n); };
         row.appendChild(b);
       }
-      $('#np-cancel', m.el).onclick = () => { m.close(); res(null); };
+      $('#np-cancel', m.el).onclick = () => done(null);
+      cleanupKey();
+      numPickerKeyFn = (e) => {
+        if (settled) return;
+        const n = Number(e.key);
+        if (n >= 1 && n <= 6 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault(); e.stopPropagation();
+          SFX.click();
+          done(n);
+        }
+      };
+      document.addEventListener('keydown', numPickerKeyFn, true);
     });
   }
 
@@ -1121,7 +1513,11 @@ const ui = (() => {
   }
   function pickTile(filter, hint) {
     return new Promise(res => {
+      /* 移动端选格前自动收起侧栏与顶栏折叠菜单，不遮挡 3D 棋盘右侧 */
+      setSideOpen(false);
+      setTbMenuOpen(false);
       picking = { filter, resolve: res };
+      syncActionLocks();
       const valid = [];
       $$('.tile').forEach(el => {
         const i = +el.dataset.idx;
@@ -1141,6 +1537,7 @@ const ui = (() => {
     $('#pickbar').classList.remove('show');
     try { if (pickDefaultHint != null) setPickHint(null); } catch (e) { /* ignore */ }
     try { if (pickHook) pickHook(null); } catch (e) { /* ignore */ }
+    syncActionLocks();
     resolve(val);
   }
   function onTileClick(i) {
@@ -1180,11 +1577,11 @@ const ui = (() => {
     const t = BOARD[idx];
     const g = GROUPS[t.group];
     const st = G.tiles[idx];
-    const ownerName = st.owner != null ? `<span style="color:${playerColor(G.players[st.owner])}">${pname(G.players[st.owner])} 的产业${t.type === 'prop' ? ' · ' + LEVEL_NAMES[st.level] : ''}</span>` : '<span class="dim">无主之地</span>';
-    const band = g ? `<div class="deed-band" style="background:${g.color}">${g.name}</div>` : `<div class="deed-band" style="background:#7a5230">${{ station: '交通枢纽', utility: '公共事业' }[t.type] || '特别格'}</div>`;
+    const ownerName = st.owner != null ? `<span style="color:${playerColor(G.players[st.owner])}">${safePname(G.players[st.owner])} 的产业${t.type === 'prop' ? ' · ' + LEVEL_NAMES[st.level] : ''}</span>` : '<span class="dim">无主之地</span>';
+    const band = g ? `<div class="deed-band" style="background:${g.color}">${esc(g.name)}</div>` : `<div class="deed-band" style="background:#7a5230">${{ station: '交通枢纽', utility: '公共事业' }[t.type] || '特别格'}</div>`;
     const head = t.type === 'prop' || t.type === 'station' || t.type === 'utility'
-      ? `${band}<div class="deed-name">${t.name}</div><div class="deed-owner">${ownerName}</div>${deedRows(idx)}<div class="deed-price">购价 <b>${fmt(t.price)}</b>${t.type === 'prop' ? ` · 建筑费 <b>${fmt(t.buildCost)}</b>/层` : ''}</div>`
-      : `<div class="deed-name big">${t.icon || ''} ${t.name}</div><div class="deed-desc">${tileDesc(t)}</div>`;
+      ? `${band}<div class="deed-name">${esc(t.name)}</div><div class="deed-owner">${ownerName}</div>${deedRows(idx)}<div class="deed-price">购价 <b>${fmt(t.price)}</b>${t.type === 'prop' ? ` · 建筑费 <b>${fmt(t.buildCost)}</b>/层` : ''}</div>`
+      : `<div class="deed-name big">${t.icon || ''} ${esc(t.name)}</div><div class="deed-desc">${esc(tileDesc(t))}</div>`;
     return head;
   }
 
@@ -1204,10 +1601,16 @@ const ui = (() => {
 
   function showDeed(i) {
     SFX.hover();
-    /* 拥有者点自己的地产 → 多一个「重播建造」入口（不扣钱、不改等级，纯回看） */
+    /* 本机人类拥有者点自己的地产 → 多一个「重播建造」入口（联机按本机座位判定，同屏任意人类自有地产均支持，观战 AI 不显示） */
     const st = (typeof G !== 'undefined' && G && G.tiles) ? G.tiles[i] : null;
     const bt = BOARD[i];
-    const canReplay = !!(st && bt && bt.type === 'prop' && st.owner === 0 && st.level > 0 &&
+    const ownerP = (st && st.owner != null && G && G.players) ? G.players[st.owner] : null;
+    const localSeat = (typeof CAREER !== 'undefined' && CAREER && typeof CAREER.localSeat === 'function')
+      ? CAREER.localSeat()
+      : (typeof NET !== 'undefined' && NET && NET.active ? (NET.isHost ? 0 : NET.mySeat) : 0);
+    const isHotseat = !(typeof NET !== 'undefined' && NET && NET.active) && G && G.players && G.players.filter(q => q && !q.ai).length > 1;
+    const isLocalOwned = !!(ownerP && !ownerP.ai && (isHotseat || st.owner === localSeat));
+    const canReplay = !!(st && bt && bt.type === 'prop' && isLocalOwned && st.level > 0 &&
                         window.V3D && typeof window.V3D.replayBuildAnim === 'function' &&
                         window.BuildAnim3D && window.BuildAnim3D.isEnabled());
     const m = buildModal(`
@@ -1215,7 +1618,7 @@ const ui = (() => {
       <div class="m-actions center">
         ${canReplay ? '<button class="btn btn-primary" id="deed-replay">🏗 重播建造</button>' : ''}
         <button class="btn btn-ghost" id="deed-close">关闭</button>
-      </div>`, 'nomax');
+      </div>`, 'nomax', { dismissible: true });
     $('#deed-close', m.el).onclick = () => m.close();
     if (canReplay) {
       $('#deed-replay', m.el).onclick = () => {
@@ -1223,18 +1626,18 @@ const ui = (() => {
         try { window.V3D.replayBuildAnim(i); } catch (e) { /* ignore */ }
       };
     }
-    m.el.addEventListener('click', (e) => { if (e.target === m.el) m.close(); });
   }
 
   /* 道具商店
-   * 同一时刻最多一个商店弹窗：联机客人每买一件，房主会再发一次 shop 询问 → 此前客人端每次都新开一层弹窗叠在旧弹窗上，
-   * 且旧弹窗上显示的现金/持有数是询问时的快照（客人传来的是 G.players 的拷贝）。现在：新询问接管旧弹窗（旧 Promise 安全
-   * resolve，其 close 回执在房主侧对应的请求早已完成、被忽略），现金/持有数从 G.players 实时读取并随 updatePlayers 刷新。 */
+   * 同一时刻最多一个商店弹窗：联机客人每买一件，房主会再发一次 shop 询问 → 新询问接管旧弹窗；
+   * 客人点购买后立即锁定全部购买按钮直到下一轮同步/询问到来，防止连点复用已消费的 reqId 被房主静默丢弃。 */
   function shopModal(p, buyFn) {
     return new Promise(resClose => {
       if (shopOpen) { const prev = shopOpen; shopOpen = null; try { prev.m.close(); } catch (e) { /* ignore */ } prev.resClose(); }
+      let closed = false;
+      let guestBuyLocked = false;
       const live = () => (G.players && p && p.idx != null && G.players[p.idx] && G.players[p.idx].charId === p.charId) ? G.players[p.idx] : p;
-      const canBuy = (lp, k) => lp.money >= PROPS[k].price && ((lp.props && lp.props[k]) || 0) < PROP_MAX;
+      const canBuy = (lp, k) => !guestBuyLocked && lp.money >= PROPS[k].price && ((lp.props && lp.props[k]) || 0) < PROP_MAX;
       const render = () => {
         const lp = live();
         const items = Object.keys(PROPS).map(k => {
@@ -1242,7 +1645,7 @@ const ui = (() => {
           const owned = (lp.props && lp.props[k]) || 0;
           return `<div class="shop-item" data-rarity="${P.rarity || 1}">
             <span class="si-ico">${P.icon}</span>
-            <div class="si-info"><b>${P.name}</b><small>${P.desc}</small>${P.counter ? `<small class="si-counter">🛡️ ${P.counter}</small>` : ''}</div>
+            <div class="si-info"><b>${esc(P.name)}</b><small>${esc(P.desc)}</small>${P.counter ? `<small class="si-counter">🛡️ ${esc(P.counter)}</small>` : ''}</div>
             <div class="si-own" data-own="${k}">持有 ${owned}/${PROP_MAX}</div>
             <button class="btn btn-mini btn-primary" data-buy="${k}" ${canBuy(lp, k) ? '' : 'disabled'}>${fmt(P.price)}</button>
           </div>`;
@@ -1252,23 +1655,37 @@ const ui = (() => {
           <div class="shop-list">${items}</div>
           <div class="m-actions center"><button class="btn btn-ghost" id="shop-close">离开商店</button></div>`;
       };
-      const m = buildModal(render(), 'shop');
-      const me = { m, resClose, refresh: null };
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        if (shopOpen === me) shopOpen = null;
+        m.close();
+        resClose();
+      };
+      const m = buildModal(render(), 'shop', { dismissible: true, onDismiss: close });
+      const me = { m, resClose: close, refresh: null };
       shopOpen = me;
-      const close = () => { if (shopOpen === me) shopOpen = null; m.close(); resClose(); };
       const bind = () => {
         $$('[data-buy]', m.el).forEach(b => b.onclick = async () => {
+          if (closed || guestBuyLocked) return;
+          if (isNetGuest()) {
+            /* 联机客人：发出购买后禁用全部购买按钮，等待房主发来新一轮 shop 询问接管 */
+            guestBuyLocked = true;
+            $$('[data-buy]', m.el).forEach(x => { x.disabled = true; });
+            await buyFn(b.dataset.buy);
+            return;
+          }
           b.disabled = true;
           const ok = await buyFn(b.dataset.buy);
-          if (shopOpen !== me) return;                       // 期间已被新询问接管 / 关闭
+          if (shopOpen !== me || closed) return;                       // 期间已被新询问接管 / 关闭
           if (ok) { $('.modal', m.el).innerHTML = render(); bind(); }
           else b.disabled = false;
         });
         $('#shop-close', m.el).onclick = close;
       };
-      /* 轻量刷新：只改文本与 disabled，不重建 DOM（updatePlayers 调用极频繁，重建会让正要点击的按钮从鼠标下消失） */
+      /* 轻量刷新：只改文本与 disabled，不重建 DOM */
       me.refresh = () => {
-        if (shopOpen !== me || !m.el) return;
+        if (shopOpen !== me || closed || !m.el) return;
         const lp = live();
         const c = $('[data-shop-cash]', m.el); if (c) c.textContent = fmt(lp.money);
         $$('[data-buy]', m.el).forEach(b => { b.disabled = !canBuy(lp, b.dataset.buy); });
@@ -1281,11 +1698,9 @@ const ui = (() => {
   /* 拍卖叫价面板 */
   /* ================= 拍卖大厅（全屏舞台：大屏 + 主持人落槌 + 举牌竞价） =================
    * AH.closeT：落槌后的延时关厅定时器——只关「自己那一届」的厅（close 前比对 AH.el 引用），
-   * 防止连拍时第一场落槌的 1.9s 延时 close 把第二场新开的大厅关掉（AH.el 被置 null 后
-   * auctionPrompt 回退旧弹窗 / auctionTurn·Bid 全部 no-op / joinAsk 悬空的连串 bug）。
-   * AH.askAbort：厅被关闭时，未决的 joinAsk / 举牌询问要安全 resolve（'watch'/'quit'），
+   * AH.askAbort：厅被关闭时，未决的 joinAsk / 举牌询问安全 resolve（'watch'/'quit'），
    * 避免 game.js 的 await 永久悬空卡死回合流。 */
-  const AH = { el: null, feed: null, screen: null, seats: new Map(), hammerT: null, closeT: null, askAbort: null };
+  const AH = { el: null, feed: null, screen: null, seats: new Map(), hammerT: null, closeT: null, askAbort: null, rpsAbort: null, dismissed: false };
 
   function ahStyle() {
     if (document.getElementById('ah-style')) return;
@@ -1397,14 +1812,13 @@ const ui = (() => {
 .ah-closing{animation:ahOut .5s ease forwards}
 @keyframes ahOut{to{opacity:0;transform:scale(.97)}}
 @media (max-width:760px){.ah-floor{flex-direction:column}.ah-side{min-width:0}.ahs-name{font-size:22px}.ahs-price b{font-size:26px}}
-/* 矮舞台（手机横屏 / 强制横屏舞台，main.js 置 html.stage-short）：整体按 ~0.7 等比收缩，标的屏 / 席位 / 战报 / 操作四段必须在 360px 高内放下；
- * 装饰件（主持人立绘、底价说明、战报标题）让位，功能件（当前价、席位状态、举牌 / 退出按钮）保空间 */
+/* 矮舞台（手机横屏） */
 html.stage-short .ah-wrap{padding:8px 12px;gap:6px}
 html.stage-short .ah-head{padding-bottom:5px;gap:8px}
 html.stage-short .ah-head b{font-size:15px;letter-spacing:2px}
 html.stage-short .ah-head small{font-size:11px}
 html.stage-short .ah-step{font-size:11px;padding:3px 9px}
-html.stage-short .ah-close{width:32px;height:32px}
+html.stage-short .ah-close{width:34px;height:34px}
 html.stage-short .ah-stage{gap:8px}
 html.stage-short .ah-screen{padding:8px 12px 6px}
 html.stage-short .ahs-tag{font-size:9.5px;padding:3px 8px;margin-bottom:4px}
@@ -1450,11 +1864,14 @@ html.stage-short #ah-rps{font-size:12px}
     const t = BOARD[idx];
     const el = document.createElement('div');
     el.id = 'auction-hall';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', '富贵拍卖行');
     const seatsHtml = alivePlayers().map(p => {
       const c = ahCharOf(p);
       return `<div class="ah-seat" data-seat="${p.idx}" style="--pc:${c.color}">
         <img src="${c.avatarImg}" alt="">
-        <span class="n">${pname(p)}${p.ai ? ' <small style="color:#7d9a86">AI</small>' : ''}</span>
+        <span class="n">${safePname(p)}${p.ai ? ' <small style="color:#7d9a86">AI</small>' : ''}</span>
         <span class="m">${fmt(p.money)}</span>
         <span class="st">入席</span>
         <span class="paddle">🔨</span>
@@ -1462,26 +1879,26 @@ html.stage-short #ah-rps{font-size:12px}
     }).join('');
     el.innerHTML = `
       <div class="ah-wrap">
-        <div class="ah-head"><b>🔨 富贵拍卖行</b><small>${t.name} · 竞价进行中</small>
+        <div class="ah-head"><b>🔨 富贵拍卖行</b><small>${esc(t.name)} · 竞价进行中</small>
           <span class="ah-step">加价阶梯 <b>${fmt(minStep)}</b></span>
-          <button class="ah-close" id="ah-close" type="button" title="不参与竞拍，关闭拍卖厅回到对局" aria-label="关闭拍卖厅">✕</button></div>
+          <button class="ah-close" id="ah-close" type="button" title="不参与竞拍，关闭拍卖厅回到对局（Esc）" aria-label="关闭拍卖厅">✕</button></div>
         <div class="ah-stage">
           <div class="ah-screen">
             <span class="ahs-tag">LOT ${String(idx).padStart(2, '0')} · 拍卖标的</span>
             <div class="ahs-lot">
-              <div><div class="ahs-name">${t.name}</div>
-                <span class="ahs-owner">${seller != null ? `${pname(G.players[seller])} 的产业` : '无主资产'}${level ? ` · 含${LEVEL_NAMES[level] || '建筑'}` : ''} · 市值 ${fmt(market)}</span></div>
+              <div><div class="ahs-name">${esc(t.name)}</div>
+                <span class="ahs-owner">${seller != null ? `${safePname(G.players[seller])} 的产业` : '无主资产'}${level ? ` · 含${LEVEL_NAMES[level] || '建筑'}` : ''} · 市值 ${fmt(market)}</span></div>
               <div class="ahs-price"><b id="ahs-price">${fmt(bankPrice)}</b><small>当前最高价</small></div>
               <div class="ahs-leader" id="ahs-leader">等待首拍…</div>
             </div>
-            <div class="ahs-meta">拍品编号 LOT-${String(idx).padStart(2, '0')} · 底价 = 银行半价保底 · 低于底价由银行直接回收 · 竞得款项归 ${seller != null ? pname(G.players[seller]) : '银行'} 所有</div>
+            <div class="ahs-meta">拍品编号 LOT-${String(idx).padStart(2, '0')} · 底价 = 银行半价保底 · 低于底价由银行直接回收 · 竞得款项归 ${seller != null ? safePname(G.players[seller]) : '银行'} 所有</div>
           </div>
           <div class="ah-host"><div class="ah-host-fig">🎩</div><div class="ah-host-name">主持人</div><div class="ah-hammer" id="ah-hammer">🔨</div></div>
         </div>
         <div class="ah-floor">
           <div class="ah-seats">${seatsHtml}</div>
           <div class="ah-side">
-            <div class="ah-feed" id="ah-feed"><div>📢 ${t.name} 挂牌拍卖，底价 <b>${fmt(bankPrice)}</b>（银行半价保底）</div></div>
+            <div class="ah-feed" id="ah-feed"><div>📢 ${esc(t.name)} 挂牌拍卖，底价 <b>${fmt(bankPrice)}</b>（银行半价保底）</div></div>
             <div class="ah-actions">
               <div class="ah-turn" id="ah-turn">竞价进行中…</div>
               <button class="ah-btn bid" id="ah-bid" disabled>🔨 举牌出价</button>
@@ -1493,8 +1910,6 @@ html.stage-short #ah-rps{font-size:12px}
     document.body.appendChild(el);
     AH.el = el;
     AH.dismissed = false;
-    /* 关闭拍卖厅 = 本机玩家放弃竞拍回到对局：挂起的询问按「旁观 / 放下牌子」安全 resolve，
-     * 拍卖在后台由其余参与者继续（战报 / 快报照常），本场后续再问本机一律视为放弃 */
     const closeBtn = $('#ah-close', el);
     if (closeBtn) closeBtn.onclick = () => { if (typeof SFX !== 'undefined' && SFX.click) SFX.click(); auctionDismiss(); };
     AH.feed = $('#ah-feed', el);
@@ -1504,7 +1919,7 @@ html.stage-short #ah-rps{font-size:12px}
     if (typeof G !== 'undefined' && G) {
       alivePlayers().forEach(p => {
         const seat = AH.seats.get(p.idx);
-        const m = $('.m', seat);
+        const m = seat ? $('.m', seat) : null;
         if (m) m.textContent = fmt(p.money);
       });
     }
@@ -1531,7 +1946,7 @@ html.stage-short #ah-rps{font-size:12px}
     if (!AH.screen) return;
     AH.screen.price.textContent = fmt(price);
     AH.screen.leader.innerHTML = leader != null
-      ? `<span style="color:${playerColor(G.players[leader])}">${pname(G.players[leader])}</span> 领先`
+      ? `<span style="color:${playerColor(G.players[leader])}">${safePname(G.players[leader])}</span> 领先`
       : '等待首拍…';
   }
 
@@ -1552,7 +1967,7 @@ html.stage-short #ah-rps{font-size:12px}
       seat.appendChild(b);
       setTimeout(() => b.remove(), 2200);
     }
-    ahFeed(`🔨 <b style="color:${playerColor(p)}">${pname(p)}</b> 举牌出价 <b>${fmt(amount)}</b>`);
+    ahFeed(`🔨 <b style="color:${playerColor(p)}">${safePname(p)}</b> 举牌出价 <b>${fmt(amount)}</b>`);
     if (typeof SFX !== 'undefined' && SFX.cash) SFX.cash();
   }
 
@@ -1565,40 +1980,81 @@ html.stage-short #ah-rps{font-size:12px}
       const st = $('.st', seat); if (st) st.textContent = reason || '退出竞拍';
       const pd = $('.paddle', seat); if (pd) pd.style.opacity = '.12';
     }
-    ahFeed(`🚪 <span style="color:#8aa891">${pname(p)} ${reason || '退出竞拍'}</span>`);
+    ahFeed(`🚪 <span style="color:#8aa891">${safePname(p)} ${esc(reason || '退出竞拍')}</span>`);
   }
 
   /* 石头剪刀布：决定率先出价权与出价顺序（多轮淘汰直到唯一胜者）。返回胜者 idx。 */
   function auctionRps(participants) {
     return new Promise(res => {
       if (!AH.el || !participants || participants.length < 2) { res(participants && participants[0] ? participants[0].idx : null); return; }
+      const hall = AH.el;
       let pool = participants.slice();
+      let aborted = false;
+      const timers = new Set();
+      const later = (fn, ms) => {
+        const id = setTimeout(() => {
+          timers.delete(id);
+          if (aborted || AH.el !== hall) return;
+          fn();
+        }, ms);
+        timers.add(id);
+        return id;
+      };
+      const clearTimers = () => {
+        timers.forEach(id => clearTimeout(id));
+        timers.clear();
+      };
       const throwsI = {};
       const EMO = { rock: '\u270a', scissors: '\u270c\ufe0f', paper: '\u270b' };
       const NAME = { rock: '石头', scissors: '剪刀', paper: '布' };
       const BEATS = { rock: 'scissors', scissors: 'paper', paper: 'rock' };
       const human = participants.find(p => !p.ai && !(NET.active && NET.isRemoteSeat(p.idx)));
-      const done = w => { AH.rpsAbort = null; res(w); };
+      const done = w => {
+        if (aborted) return;
+        aborted = true;
+        clearTimers();
+        AH.rpsAbort = null;
+        res(w);
+      };
       AH.rpsAbort = () => done(pool && pool[0] ? pool[0].idx : null);
-      const turn = $('#ah-turn', AH.el), act = $('.ah-actions', AH.el);
-      function setTurn(t) { if (turn) turn.textContent = t; }
-      function seatShow(p, txt) { const st = $('.st', AH.seats.get(p.idx)); if (st) st.textContent = txt; }
-      function paddlePop(p) { const pd = $('.paddle', AH.seats.get(p.idx)); if (pd) { pd.classList.add('raise'); setTimeout(() => pd.classList.remove('raise'), 450); } }
+      const turn = $('#ah-turn', hall), act = $('.ah-actions', hall);
+      function setTurn(t) { if (!aborted && turn) turn.textContent = t; }
+      function seatShow(p, txt) {
+        if (aborted || AH.el !== hall) return;
+        const s = AH.seats.get(p.idx);
+        if (!s) return;
+        const st = $('.st', s);
+        if (st) st.textContent = txt;
+      }
+      function paddlePop(p) {
+        if (aborted || AH.el !== hall) return;
+        const s = AH.seats.get(p.idx);
+        if (!s) return;
+        const pd = $('.paddle', s);
+        if (pd) { pd.classList.add('raise'); later(() => pd.classList.remove('raise'), 450); }
+      }
       function askButtons() {
-        if (!act || !human) { setTimeout(() => resolveRound(null), 900); return; }
+        if (aborted || AH.el !== hall) return;
+        if (!act || !human) { later(() => resolveRound(null), 900); return; }
         if (act.querySelector('#ah-rps')) act.querySelector('#ah-rps').remove();
         act.insertAdjacentHTML('afterbegin', '<div id="ah-rps"><b style="color:#ffd76a">你的出招：</b> '
           + '<button class="ah-btn bid" style="display:inline-block;padding:8px 12px;margin-right:6px" data-r="rock">\u270a 石头</button>'
           + '<button class="ah-btn bid" style="display:inline-block;padding:8px 12px;margin-right:6px" data-r="scissors">\u270c\ufe0f 剪刀</button>'
           + '<button class="ah-btn bid" style="display:inline-block;padding:8px 12px" data-r="paper">\u270b 布</button></div>');
         const row = act.querySelector('#ah-rps');
-        row.querySelectorAll('button').forEach(b => b.onclick = () => { const r = b.dataset.r; row.remove(); resolveRound(r); });
+        row.querySelectorAll('button').forEach(b => b.onclick = () => {
+          if (aborted) return;
+          const r = b.dataset.r;
+          row.remove();
+          resolveRound(r);
+        });
       }
       function resolveRound(humanPick) {
+        if (aborted || AH.el !== hall) return;
         pool.forEach(p => { throwsI[p.idx] = (p === human && humanPick) ? humanPick : ['rock', 'scissors', 'paper'][Math.floor(Math.random() * 3)]; });
         pool.forEach(p => { seatShow(p, EMO[throwsI[p.idx]] + ' ' + NAME[throwsI[p.idx]]); paddlePop(p); });
         if (typeof SFX !== 'undefined' && SFX.click) SFX.click();
-        setTimeout(() => {
+        later(() => {
           const types = [...new Set(pool.map(p => throwsI[p.idx]))];
           let winners = pool;
           if (types.length === 2) {
@@ -1608,17 +2064,18 @@ html.stage-short #ah-rps{font-size:12px}
           if (winners.length === 1) {
             const w = winners[0];
             seatShow(w, '🎉 猜拳胜者');
-            setTurn('🎉 ' + pname(w) + ' 猜拳获胜，率先出价！');
-            ahFeed('\u270a\u270c\ufe0f\u270b 猜拳胜者：<b>' + pname(w) + '</b> 率先出价');
-            setTimeout(() => done(w.idx), 1100);
+            setTurn('🎉 ' + plainPname(w) + ' 猜拳获胜，率先出价！');
+            ahFeed('\u270a\u270c\ufe0f\u270b 猜拳胜者：<b>' + safePname(w) + '</b> 率先出价');
+            later(() => done(w.idx), 1100);
           } else {
             pool = winners;                                   /* 平局/三足鼎立 → 胜者圈重掷 */
             setTurn(types.length === 2 ? '平局！胜者圈再猜一轮…' : '三家齐出，不分胜负！再来…');
-            setTimeout(round, 850);
+            later(round, 850);
           }
         }, 850);
       }
       function round() {
+        if (aborted || AH.el !== hall) return;
         pool.forEach(p => seatShow(p, '\u2753 出招中…'));
         setTurn('\u270a\u270c\ufe0f\u270b 石头剪刀布，决定率先出价权！');
         askButtons();
@@ -1632,19 +2089,19 @@ html.stage-short #ah-rps{font-size:12px}
     return new Promise(res => {
       if (AH.dismissed) { res('watch'); return; }   // 玩家已关闭拍卖厅：视为旁观
       if (!AH.el) { res('join'); return; }
-      /* 厅被关闭（连拍开新厅 / 重开游戏）时安全 resolve，不让 game.js 悬空 */
-      const finish = v => { if (AH.askAbort === abort) AH.askAbort = null; res(v); };
+      let settled = false;
+      const finish = v => { if (settled) return; settled = true; if (AH.askAbort === abort) AH.askAbort = null; res(v); };
       const abort = () => finish('watch');
       AH.askAbort = abort;
       const t = $('#ah-turn', AH.el);
       const bid = $('#ah-bid', AH.el);
       const quit = $('#ah-quit', AH.el);
-      if (t) t.textContent = who ? `📣 ${who}：是否参与竞拍？` : '📣 拍卖开始，是否参与竞拍？';
+      if (t) t.textContent = who ? `📣 ${plainText(who)}：是否参与竞拍？` : '📣 拍卖开始，是否参与竞拍？';
       if (bid) {
         bid.disabled = false;
         bid.textContent = '🔨 参与竞拍';
         bid.onclick = () => {
-          bid.disabled = true; quit.disabled = true;
+          bid.disabled = true; if (quit) quit.disabled = true;
           if (typeof SFX !== 'undefined' && SFX.click) SFX.click();
           finish('join');
         };
@@ -1653,7 +2110,7 @@ html.stage-short #ah-rps{font-size:12px}
         quit.disabled = false;
         quit.textContent = '👀 旁观不参与';
         quit.onclick = () => {
-          bid.disabled = true; quit.disabled = true;
+          if (bid) bid.disabled = true; quit.disabled = true;
           finish('watch');
         };
       }
@@ -1663,28 +2120,29 @@ html.stage-short #ah-rps{font-size:12px}
   /* 大厅内的人类举牌控制台（game.js 的 auctionPrompt 路由到这里） */
   function auctionHallAsk(p, { need, leader, price }) {
     return new Promise(res => {
-      /* 厅被关闭时安全 resolve 为放弃，不让回合流卡死 */
-      const finish = v => { if (AH.askAbort === abort) AH.askAbort = null; res(v); };
+      let settled = false;
+      const finish = v => { if (settled) return; settled = true; if (AH.askAbort === abort) AH.askAbort = null; res(v); };
       const abort = () => finish('quit');
       AH.askAbort = abort;
       const bid = $('#ah-bid', AH.el);
       const quit = $('#ah-quit', AH.el);
       const turn = $('#ah-turn', AH.el);
       const seat = AH.seats.get(p.idx);
-      if (turn) turn.textContent = `🎯 轮到你举牌！当前 ${fmt(price)}${leader ? ` · ${pname(leader)} 领先` : ''}`;
+      if (turn) turn.textContent = `🎯 轮到你举牌！当前 ${fmt(price)}${leader ? ` · ${plainPname(leader)} 领先` : ''}`;
       if (bid) {
         bid.disabled = false;
         bid.textContent = `🔨 举牌出价 ${fmt(need)}`;
         bid.onclick = () => {
-          bid.disabled = true; quit.disabled = true;
+          bid.disabled = true; if (quit) quit.disabled = true;
           if (seat) seat.classList.add('raise');
           finish('bid');
         };
       }
       if (quit) {
         quit.disabled = false;
+        quit.textContent = '放下牌子 · 退出竞拍';   /* 恢复文案（此前停留在 auctionJoinAsk 的「旁观不参与」） */
         quit.onclick = () => {
-          bid.disabled = true; quit.disabled = true;
+          if (bid) bid.disabled = true; quit.disabled = true;
           finish('quit');
         };
       }
@@ -1725,18 +2183,15 @@ html.stage-short #ah-rps{font-size:12px}
     if (quit) quit.disabled = true;
     if (turn) turn.textContent = bank ? '无人应价，银行保底回收…' : '落槌成交！';
     if (ham) ham.classList.add('slam');
-    if (stage) setTimeout(() => stage.classList.add('shake'), 260);
-    if (typeof SFX !== 'undefined' && SFX.gavel) setTimeout(() => SFX.gavel(), 240);
+    if (stage) setTimeout(() => { if (AH.el === hall) stage.classList.add('shake'); }, 260);
+    if (typeof SFX !== 'undefined' && SFX.gavel) setTimeout(() => { if (AH.el === hall) SFX.gavel(); }, 240);
     ahFeed(bank
       ? `🏦 一锤定音：无人应价，银行以 <b>${fmt(price)}</b> 保底回收`
-      : `🎉 一锤定音：<b>${pname(G.players[winner])}</b> 以 <b>${fmt(price)}</b> 竞得拍品！`);
+      : `🎉 一锤定音：<b>${safePname(G.players[winner])}</b> 以 <b>${fmt(price)}</b> 竞得拍品！`);
     if (winner != null) {
       const seat = AH.seats.get(winner);
       if (seat) { seat.classList.remove('turn'); seat.classList.add('won'); const st = $('.st', seat); if (st) st.textContent = '🎉 竞得！'; }
     }
-    /* 大厅停留片刻让玩家看到落槌，再淡出。
-     * 定时器只关闭「自己这一届」的厅：连拍时新厅可能已开（AH.el !== hall），
-     * 旧定时器到期必须自动作废，且 auctionOpen 会先 clearTimeout 兜底。 */
     if (AH.closeT) clearTimeout(AH.closeT);
     AH.closeT = setTimeout(() => {
       AH.closeT = null;
@@ -1750,13 +2205,15 @@ html.stage-short #ah-rps{font-size:12px}
     /* 拍卖大厅开着 → 大厅内举牌；否则退回传统弹窗（联机客人侧） */
     if (AH.el) return auctionHallAsk(p, { need, leader, price });
     return new Promise(res => {
+      let settled = false;
+      const done = (v) => { if (settled) return; settled = true; m.close(); res(v); };
       const t = BOARD[idx];
       const m = buildModal(`
-        <div class="m-title">🔨 拍卖 · ${t.name}</div>
+        <div class="m-title">🔨 拍卖 · ${esc(t.name)}</div>
         <div class="deed mini">${deedHTML(idx)}</div>
         <div class="auc-state">
           <div class="auc-row">当前最高价 <b>${fmt(price)}</b> ${leader
-            ? `· <span style="color:${playerColor(leader)}">${pname(leader)}</span> 领先`
+            ? `· <span style="color:${playerColor(leader)}">${safePname(leader)}</span> 领先`
             : '· <span class="dim">等待首拍</span>'}</div>
           <div class="auc-row">加价阶梯 <b>${fmt(step)}</b> · 你的现金 <b>${fmt(p.money)}</b></div>
         </div>
@@ -1764,14 +2221,16 @@ html.stage-short #ah-rps{font-size:12px}
           <button class="btn btn-primary" id="auc-bid">💵 出价 ${fmt(need)}</button>
           <button class="btn btn-ghost" id="auc-quit">🚪 退出竞拍</button>
         </div>`, 'nomax');
-      $('#auc-bid', m.el).onclick = () => { SFX.click(); m.close(); res('bid'); };
-      $('#auc-quit', m.el).onclick = () => { SFX.click(); m.close(); res('quit'); };
+      $('#auc-bid', m.el).onclick = () => { if (settled) return; SFX.click(); done('bid'); };
+      $('#auc-quit', m.el).onclick = () => { if (settled) return; SFX.click(); done('quit'); };
     });
   }
 
   /* 破产清算面板 */
   function sellModal(p, need, list) {
     return new Promise(res => {
+      let settled = false;
+      const done = (v) => { if (settled) return; settled = true; m.close(); res(v); };
       const render = () => {
         const rows = list.map((it, k) => {
           const st = G.tiles[it.idx];
@@ -1779,10 +2238,12 @@ html.stage-short #ah-rps{font-size:12px}
           if (it.kind === 'land' && st.owner !== p.idx) return '';
           const t = BOARD[it.idx];
           const market = t.type === 'prop' ? t.price + st.level * t.buildCost : t.price;
+          const minBid = Math.round(market * CFG.AUCTION_START / 100) * 100;
+          /* 排除在押 / 拘留 / 净化管控中的玩家（与 game.js runAuction 保持一致） */
           const auctionable = it.kind === 'land' &&
-            alivePlayers().some(q => q.idx !== p.idx && q.money >= Math.round(market * CFG.AUCTION_START / 100) * 100);
+            alivePlayers().some(q => q.idx !== p.idx && !q.inJail && !q.detained && !q.custody && q.money >= minBid);
           return `<div class="sell-item">
-              <div class="si-main"><span>${it.label}</span><small>市值约 ${fmt(market)} · 半价变现 ${fmt(it.refund)}</small></div>
+              <div class="si-main"><span>${esc(it.label)}</span><small>市值约 ${fmt(market)} · 半价变现 ${fmt(it.refund)}</small></div>
               <b>+${fmt(it.refund)}</b>
               <span class="si-btns">
                 ${auctionable ? `<button class="btn btn-mini btn-warn" data-auction="${k}">🔨 拍卖</button>` : ''}
@@ -1798,15 +2259,9 @@ html.stage-short #ah-rps{font-size:12px}
       };
       const m = buildModal(render(), 'shop');
       const bind = () => {
-        $$('[data-sell]', m.el).forEach(b => b.onclick = () => {
-          m.close();
-          res({ type: 'sell', item: list[+b.dataset.sell] });
-        });
-        $$('[data-auction]', m.el).forEach(b => b.onclick = () => {
-          m.close();
-          res({ type: 'auction', item: list[+b.dataset.auction] });
-        });
-        $('#giveup', m.el).onclick = () => { m.close(); res('giveup'); };
+        $$('[data-sell]', m.el).forEach(b => b.onclick = () => done({ type: 'sell', item: list[+b.dataset.sell] }));
+        $$('[data-auction]', m.el).forEach(b => b.onclick = () => done({ type: 'auction', item: list[+b.dataset.auction] }));
+        $('#giveup', m.el).onclick = () => done('giveup');
       };
       bind();
     });
@@ -1815,28 +2270,35 @@ html.stage-short #ah-rps{font-size:12px}
   /* 结算画面 */
   /* ================= 本机排行榜（胜场/收租/监狱风云 Top10） ================= */
   function loadRecords() {
-    try { return JSON.parse(localStorage.getItem('df_records_v1') || '[]'); } catch (e) { return []; }
+    try {
+      const parsed = JSON.parse(localStorage.getItem('df_records_v1') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
   }
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function saveRecords(rs) {
     try { localStorage.setItem('df_records_v1', JSON.stringify(rs.slice(0, 200))); } catch (e) { /* ignore */ }
   }
   function recordMatchResults(ranking) {
     try {
+      if (typeof G === 'undefined' || !G || G.demoMode || G.matchAborted) return;
+      if (G.matchToken) {
+        if (recordedMatchTokens.has(G.matchToken)) return;
+        recordedMatchTokens.add(G.matchToken);
+      }
       const rs = loadRecords();
       ranking.forEach((p, i) => {
-        /* 只记录真人（本机 / 同屏 / 联机座位）：此前 AI 也入榜，3 个 AI 每局灌 3 条记录，胜场榜被「AI 富老板」霸榜 */
+        /* 只记录真人（本机 / 同屏 / 联机座位） */
         if (p.ai) return;
         const c = charOf(p);
-        const name = p.name || c.name;
+        const name = plainText(p.name || c.name);
         const st = (G.stats && G.stats[p.idx]) || { rentGot: 0, jailed: 0 };
         const worth = netWorth(p);
-        let rec = rs.find(x => x.name === name && x.charId === p.charId);
+        let rec = rs.find(x => x && x.name === name && x.charId === p.charId);
         if (!rec) { rec = { name, charId: p.charId, wins: 0, games: 0, rentGot: 0, jail: 0, bestNet: 0 }; rs.push(rec); }
-        rec.games += 1;
-        if (i === 0) rec.wins += 1;
-        rec.rentGot += (st.rentGot || 0);
-        rec.jail += (st.jailed || 0);
+        rec.games = (rec.games || 0) + 1;
+        if (i === 0) rec.wins = (rec.wins || 0) + 1;
+        rec.rentGot = (rec.rentGot || 0) + (st.rentGot || 0);
+        rec.jail = (rec.jail || 0) + (st.jailed || 0);
         rec.bestNet = Math.max(rec.bestNet || 0, worth);
         rec.last = Date.now();
         if (typeof CAREER !== 'undefined' && p.idx === CAREER.localSeat()) { const eq = CAREER.equipped(); rec.title = eq ? eq.id : ''; }
@@ -1849,7 +2311,7 @@ html.stage-short #ah-rps{font-size:12px}
         if (mine) {
           const st = (G.stats && G.stats[mine.idx]) || { rentGot: 0, jailed: 0 };
           SB.rpc('report_round', {
-            p_client_id: SB.clientId(), p_nickname: mine.name || charOf(mine).name,
+            p_client_id: SB.clientId(), p_nickname: plainText(mine.name || charOf(mine).name),
             p_char_id: mine.charId, p_won: ranking.indexOf(mine) === 0,
             p_rent: st.rentGot || 0, p_jail: st.jailed || 0, p_money: netWorth(mine),
           }).catch(() => { /* 云端不可达：本机榜照常，下局再补 */ });
@@ -1865,7 +2327,7 @@ html.stage-short #ah-rps{font-size:12px}
       <div class="lb-scope"><button class="lb-tab on" data-s="local">本机战绩</button><button class="lb-tab" data-s="cloud">🌐 全网榜</button></div>
       <div class="lb-tabs">${TABS.map((t, i) => `<button class="lb-tab ${i === 0 ? 'on' : ''}" data-t="${t[0]}">${t[1]}</button>`).join('')}</div>
       <div class="lb-body" id="lb-body"></div>
-      <div class="m-actions center"><button class="btn btn-ghost" id="lb-close">关闭</button></div>`, 'nomax');
+      <div class="m-actions center"><button class="btn btn-ghost" id="lb-close">关闭</button></div>`, 'nomax', { dismissible: true });
     const body = $('#lb-body', m.el);
     let scope = 'local';
     let cloud = null;   // null=未拉取 []=已拉取（含失败空集）
@@ -1876,19 +2338,19 @@ html.stage-short #ah-rps{font-size:12px}
       const val = r => key === 'rent' ? r.rent_total : key === 'jail' ? r.jail_times : r.wins;
       if (cloud === null) { body.innerHTML = '<div class="dim" style="padding:16px;text-align:center">正在拉取全网战绩…</div>'; return; }
       const top = cloud.slice().sort((a, b) => val(b) - val(a)).slice(0, 10);
-      const show = v => key === 'rent' ? fmt(v) : String(v | 0);
+      const show = v => key === 'rent' ? fmt(v) : String(Math.floor(v || 0));
       body.innerHTML = top.length ? ('<div class="lb-row lb-head"><span>#</span><span>名号</span><span>角色</span><span style="text-align:right">' + label + '</span></div>' +
         top.map((r, i) => `<div class="lb-row"><span class="lb-rk ${i < 3 ? 'top' + (i + 1) : ''}">${i + 1}</span>` +
-        `<span class="lb-name">${esc(r.nickname)}</span><span class="lb-char">${(CHARACTERS.find(c => c.id === r.char_id) || {}).name || ''}</span>` +
+        `<span class="lb-name">${esc(r.nickname)}</span><span class="lb-char">${esc((CHARACTERS.find(c => c.id === r.char_id) || {}).name || '')}</span>` +
         `<span class="lb-val">${show(val(r))}</span></div>`).join('')) : '<div class="dim" style="padding:16px;text-align:center">全网还没有战绩，去开第一局！</div>';
     }
     function render(key, label, val) {
       if (scope === 'cloud') { renderCloud(); return; }
       const top = rs.slice().sort((a, b) => val(b) - val(a)).slice(0, 10);
-      const show = v => key === 'rent' ? fmt(v) : String(v | 0);   /* 胜场 / 入狱次数不是金额 */
+      const show = v => key === 'rent' ? fmt(v) : String(Math.floor(v || 0));   /* 胜场 / 入狱次数不是金额 */
       body.innerHTML = top.length ? ('<div class="lb-row lb-head"><span>#</span><span>名号</span><span>角色</span><span style="text-align:right">' + label + '</span></div>' +
         top.map((r, i) => `<div class="lb-row"><span class="lb-rk ${i < 3 ? 'top' + (i + 1) : ''}">${i + 1}</span>` +
-        `<span class="lb-name">${r.name}${(typeof CAREER !== 'undefined' && r.title && CAREER.byId(r.title)) ? CAREER.badgeHTML(CAREER.byId(r.title), { small: true }) : ''}</span><span class="lb-char">${(CHARACTERS.find(c => c.id === r.charId) || {}).name || ''}</span>` +
+        `<span class="lb-name">${esc(r.name)}${(typeof CAREER !== 'undefined' && r.title && CAREER.byId(r.title)) ? CAREER.badgeHTML(CAREER.byId(r.title), { small: true }) : ''}</span><span class="lb-char">${esc((CHARACTERS.find(c => c.id === r.charId) || {}).name || '')}</span>` +
         `<span class="lb-val">${show(val(r))}</span></div>`).join('')) : '<div class="dim" style="padding:16px;text-align:center">还没有战绩，先赢一局！</div>';
     }
     m.el.querySelectorAll('.lb-scope .lb-tab').forEach(b => b.onclick = () => {
@@ -1898,7 +2360,7 @@ html.stage-short #ah-rps{font-size:12px}
         fetch(SB.url + '/rest/v1/players?select=nickname,char_id,wins,rent_total,jail_times&order=updated_at.desc&limit=200', {
           headers: { apikey: SB.key, authorization: 'Bearer ' + SB.key },
         }).then(r => r.ok ? r.json() : Promise.reject(r.status))
-          .then(j => { cloud = j || []; })
+          .then(j => { cloud = Array.isArray(j) ? j : []; })
           .catch(() => { cloud = []; })
           .then(renderCloud);
       }
@@ -1935,7 +2397,9 @@ html.stage-short #ah-rps{font-size:12px}
     if (typeof CAREER === 'undefined') return;
     const p = CAREER.profile();
     let nick = '';
-    try { nick = localStorage.getItem('df_nickname') || ''; } catch (e) { /* ignore */ }
+    const liveInp = $('#opt-name');
+    if (liveInp && liveInp.value && liveInp.value.trim()) nick = liveInp.value.trim();
+    if (!nick) { try { nick = localStorage.getItem('df_nickname') || ''; } catch (e) { /* ignore */ } }
     nick = CAREER.esc(nick || '本机玩家');
     const winRate = p.games ? Math.round(p.wins / p.games * 100) + '%' : '—';
     const total = CAREER.catalog().length;
@@ -1954,13 +2418,13 @@ html.stage-short #ah-rps{font-size:12px}
       </div>
       <div class="lb-tabs cr-tabs"><button class="lb-tab on" data-t="tracks">阶梯称号</button><button class="lb-tab" data-t="special">特殊成就</button><button class="lb-tab" data-t="stats">生涯数据</button></div>
       <div class="cr-body" id="cr-body"></div>
-      <div class="m-actions center"><button class="btn btn-ghost" id="cr-unequip">卸下称号</button><button class="btn btn-ghost" id="cr-close">关闭</button></div>`, 'nomax cr-modal');
+      <div class="m-actions center"><button class="btn btn-ghost" id="cr-unequip">卸下称号</button><button class="btn btn-ghost" id="cr-close">关闭</button></div>`, 'nomax cr-modal', { dismissible: true });
     const body = $('#cr-body', m.el);
     let tab = 'tracks';
     const chip = (t) => {
       const got = CAREER.has(t.id), eq = p.equipped === t.id;
       const ico = got ? CAREER.titleSVG(t, 18) : '<span class="lk">🔒</span>';
-      return `<span class="cr-chip r${t.rarity} ${got ? 'got' : 'lock'}${eq ? ' eq' : ''}" data-id="${t.id}" title="${CAREER.esc(t.desc || t.hint || '')}">${ico}${CAREER.esc(t.name)}${got ? '' : ` <i>${CAREER.fmtNum(t.need, t.money)}${t.unit || ''}</i>`}</span>`;
+      return `<span class="cr-chip r${t.rarity} ${got ? 'got' : 'lock'}${eq ? ' eq' : ''}" data-id="${t.id}" ${got ? 'tabindex="0" role="button"' : ''} title="${CAREER.esc(t.desc || t.hint || '')}">${ico}${CAREER.esc(t.name)}${got ? '' : ` <i>${CAREER.fmtNum(t.need, t.money)}${t.unit || ''}</i>`}</span>`;
     };
     const renderTracks = () => CAREER.tracks().map(tr => {
       const stt = CAREER.trackState(tr, p);
@@ -1975,26 +2439,27 @@ html.stage-short #ah-rps{font-size:12px}
     }).join('');
     const renderSpecial = () => `<div class="cr-grid">${CAREER.specials().map(t => {
       const got = CAREER.has(t.id), eq = p.equipped === t.id, g = got ? null : CAREER.progress(t, p);
-      /* 隐藏款（净化心灵三枚）：未解锁时连 hint 与进度条也不显示，只留「？？？（在对局中自会知晓）」 */
       const secret = !got && !!t.hidden;
       const r = CAREER.RARITY[t.rarity];
-      return `<div class="cr-card r${t.rarity} ${got ? 'got' : 'lock'}${eq ? ' eq' : ''}${secret ? ' secret' : ''}" data-id="${t.id}">
+      return `<div class="cr-card r${t.rarity} ${got ? 'got' : 'lock'}${eq ? ' eq' : ''}${secret ? ' secret' : ''}" data-id="${t.id}" ${got ? 'tabindex="0" role="button"' : ''}>
         <span class="ic">${got ? CAREER.titleSVG(t, 54) : '❔'}</span><span class="nm">${got ? CAREER.esc(t.name) : '？？？'}</span>
         <span class="hint">${secret ? '？？？（在对局中自会知晓）' : CAREER.esc(t.hint)}</span>
         ${(g && !secret) ? `<div class="cr-bar"><i style="width:${g.pct}%"></i></div><span class="hint">${CAREER.fmtNum(g.cur, t.money)} / ${CAREER.fmtNum(g.need, t.money)}</span>` : ''}
         <span class="cr-rar r${t.rarity}">${r.name}</span></div>`;
     }).join('')}</div>`;
-    const STAT_ROWS = [['完成局数', 'games'], ['胜场', 'wins'], ['最长连胜', 'bestStreak'], ['最快夺冠（回合）', 'fastestWin'],
+    const FALLBACK_STAT_ROWS = [['完成局数', 'games'], ['胜场', 'wins'], ['最长连胜', 'bestStreak'], ['最快夺冠（回合）', 'fastestWin'],
       ['累计收租', 'rentGot', true], ['累计缴租', 'rentPaid', true], ['单局最高收租', 'bestMatchRent', true], ['单次最高收租', 'rentBest', true],
       ['单局现金峰值', 'peakMoney', true], ['单局资产峰值', 'bestWorth', true], ['入狱次数', 'jailed'], ['刑满释放', 'served'],
       ['交保释金', 'bail'], ['使用出狱许可证', 'bailCardUsed'], ['购地', 'bought'], ['建筑升级', 'upgrades'], ['城堡落成', 'lv4'],
       ['拍卖竞得', 'auctionWins'], ['同色垄断', 'monopolies'], ['经过起点', 'passStart'], ['乘坐专机', 'flights'], ['放置路障', 'blocksSet'],
-      ['撞上路障', 'blocksHit'], ['拆迁令', 'demos'], ['使用道具', 'propsUsed'], ['抽卡', 'cards'], ['奖池所得', 'potWon', true],
-      ['踩中幸运格', 'luckyHits'], ['掷出 6 点', 'sixes'], ['破产', 'bankrupt'], ['认输', 'resigned']];
+      ['撞上路障', 'blocksHit'], ['拆迁令', 'demos'], ['使用道具', 'propsUsed'], ['清除路障', 'sweeps'], ['窃贼得手', 'steals'],
+      ['保险护楼', 'insuredSave'], ['击穿护身符', 'pierce'], ['私房钱护财', 'piggySave'], ['加急施工', 'rushes'], ['致人入狱', 'jailCaused'],
+      ['抽卡', 'cards'], ['奖池所得', 'potWon', true], ['踩中幸运格', 'luckyHits'], ['掷出 6 点', 'sixes'], ['破产', 'bankrupt'], ['认输', 'resigned']];
+    const STAT_ROWS = (typeof CAREER.statRows === 'function') ? CAREER.statRows() : FALLBACK_STAT_ROWS;
     const renderStats = () => `<div class="cr-stattable">${STAT_ROWS.map(r => {
-      const v = p[r[1]] | 0;
+      const v = Math.floor(p[r[1]] || 0);
       const txt = (r[1] === 'fastestWin' && !v) ? '—' : (r[2] ? CAREER.fmtNum(v, true) : String(v));
-      return `<div><span>${r[0]}</span><span>${txt}</span></div>`;
+      return `<div><span>${esc(r[0])}</span><span>${txt}</span></div>`;
     }).join('')}</div>`;
     const render = () => {
       body.innerHTML = tab === 'tracks' ? renderTracks() : tab === 'special' ? renderSpecial() : renderStats();
@@ -2004,11 +2469,15 @@ html.stage-short #ah-rps{font-size:12px}
       $('#cr-eq', m.el).innerHTML = eqT
         ? `佩戴中：<b>${CAREER.esc(eqT.name)}</b> · <span style="color:${(CAREER.RARITY[eqT.rarity] || {}).color || '#fff'}">${(CAREER.RARITY[eqT.rarity] || {}).name || ''}</span><br><span class="dim">${CAREER.esc(eqT.desc || eqT.hint || '')}</span>`
         : '尚未佩戴称号<br><span class="dim">点击已解锁的称号即可佩戴</span>';
-      body.querySelectorAll('.got[data-id]').forEach(el => el.onclick = () => {
-        const id = el.dataset.id;
-        CAREER.equip(p.equipped === id ? null : id);
-        render(); refreshCareerBadge();
-        if (SFX.click) SFX.click();
+      body.querySelectorAll('.got[data-id]').forEach(el => {
+        const toggleEquip = () => {
+          const id = el.dataset.id;
+          CAREER.equip(p.equipped === id ? null : id);
+          render(); refreshCareerBadge();
+          if (SFX.click) SFX.click();
+        };
+        el.onclick = toggleEquip;
+        el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleEquip(); } };
       });
     };
     m.el.querySelectorAll('.cr-tabs .lb-tab').forEach(b => b.onclick = () => {
@@ -2030,44 +2499,49 @@ html.stage-short #ah-rps{font-size:12px}
     recordMatchResults(ranking);
     try { refreshCareerBadge(); } catch (e) { /* ignore */ }
     return new Promise(res => {
+      let settled = false;
+      const done = (v) => { if (settled) return; settled = true; m.close(); res(v); };
       const medals = ['🥇', '🥈', '🥉', '🏅'];
       const rows = ranking.map((p, i) => {
         const c = charOf(p);
         const face = i === 0 && c.poseCheer ? c.poseCheer : c.avatarImg;
         const st = (G.stats && G.stats[p.idx]) || { rentGot: 0, rentPaid: 0, jailed: 0 };
-        const who = p.ai ? '' : (p.name ? `（${p.name}）` : '（你）');
+        const who = p.ai ? '' : (p.name ? `（${esc(p.name)}）` : '（你）');
         const reformed = !!(psaEnd && psaEnd.reformed && psaEnd.reformed.indexOf(p.idx) >= 0);
         const psaTags = (reformed ? '<span class="bd bd-reform" title="净化心灵后整局再未致人入狱">🌱 改过自新</span>' : '')
-          + (p.honorTag ? `<span class="bd bd-dishonor" title="本局带入的失信标记（初始资金 −20%）">🚫 ${p.honorTag}</span>` : '');
+          + (p.honorTag ? `<span class="bd bd-dishonor" title="本局带入的失信标记（初始资金 −20%）">🚫 ${esc(p.honorTag)}</span>` : '');
         return `<div class="rank-row ${i === 0 ? 'champ' : ''}">
           <span class="rk-medal">${medals[i] || '🏅'}</span>
           <span class="rk-ava ${i === 0 ? 'rk-cheer' : ''}" style="--pc:${c.color}"><img src="${face}" alt="" draggable="false"></span>
-          <span class="rk-main"><span class="rk-name">${c.name}${who}${(typeof CAREER !== 'undefined') ? CAREER.badgeForSeat(p.idx, { small: true }) : ''}${psaTags}</span>
+          <span class="rk-main"><span class="rk-name">${esc(c.name)}${who}${(typeof CAREER !== 'undefined') ? CAREER.badgeForSeat(p.idx, { small: true }) : ''}${psaTags}</span>
             <span class="rk-sub">收租 ${fmt(st.rentGot)} · 缴租 ${fmt(st.rentPaid)} · 入狱 ${st.jailed} 次</span></span>
           <span class="rk-worth">${fmt(netWorth(p))}${p.alive ? '' : ' · 破产'}</span>
         </div>`;
       }).join('');
       const unlockHTML = careerUnlockHTML(career.unlocked);
+      const guest = isNetGuest();
+      const hostGone = guest && (!NET.active || !!window.__hostLeft);
+      const againLabel = guest ? '⏳ 等待房主下一局' : '再来一局';
       const m = buildModal(`
         <div class="m-title big">${humanWon ? '🎉 恭喜夺冠！' : '🏁 游戏结束'}</div>
         <div class="rank-list">${rows}</div>${unlockHTML}
         <div class="m-actions center">
-          <button class="btn btn-primary" id="go-again">再来一局</button>
+          ${hostGone ? '' : `<button class="btn btn-primary" id="go-again">${againLabel}</button>`}
           <button class="btn btn-ghost" id="go-menu">返回主菜单</button>
         </div>`, 'nomax noblock');
       if (humanWon || career.unlocked.length) confetti();
       if (psaEnd && psaEnd.reformed && psaEnd.reformed.length) toast('🌱 改过自新：净化心灵后再未致人入狱', '🌱');
       if (career.unlocked.length === 1) toast(`🎖️ 称号解锁：${career.unlocked[0].icon} ${career.unlocked[0].name}`, '🎖️');
       else if (career.unlocked.length > 1) toast(`🎖️ 一举解锁 ${career.unlocked.length} 个新称号！`, '🎖️');
-      $('#go-again', m.el).onclick = () => { m.close(); res('again'); };
-      $('#go-menu', m.el).onclick = () => { m.close(); res('menu'); };
+      const againBtn = $('#go-again', m.el);
+      if (againBtn) againBtn.onclick = () => done('again');
+      $('#go-menu', m.el).onclick = () => done('menu');
     });
   }
 
   function confetti() {
     const cv = $('#confetti');
     const ctx = cv.getContext('2d');
-    /* 舞台尺寸（强制横屏旋转后与视口宽高互换；main.js 维护 __stage） */
     const st = window.__stage || { w: innerWidth, h: innerHeight };
     cv.width = st.w || innerWidth; cv.height = st.h || innerHeight;
     cv.style.display = 'block';
@@ -2095,25 +2569,40 @@ html.stage-short #ah-rps{font-size:12px}
     })();
   }
 
-  /* 玩家死亡/返回主菜单等场景下，清理所有瞬态等待 */
+  /* 玩家死亡/返回主菜单等场景下，清理所有瞬态等待、过场监听与定时器 */
   function abortTransient() {
     /* 净化心灵影院遮罩 + 管控态一并拆除（回菜单/重开后不残留锁屏；不计逃避） */
     try { if (window.PSA && PSA.abort) PSA.abort(); } catch (e) { /* */ }
     if (rollResolver) {
       const r = rollResolver; rollResolver = null;
-      $('#btn-roll').classList.remove('show');
+      const b = $('#btn-roll'); if (b) b.classList.remove('show', 'waiting-remote');
       r(-1);
     }
     if (picking) endPick(null);
+    uiPropBusy = false;
+    unreadChat = false;
+    if (numPickerKeyFn) { document.removeEventListener('keydown', numPickerKeyFn, true); numPickerKeyFn = null; }
+    /* 中止所有在途过场（移除 document 捕获监听 + 清理定时器 + resolve Promise） */
+    const csList = Array.from(activeCutscenes);
+    activeCutscenes.clear();
+    csList.forEach(fn => { try { fn(); } catch (e) { /* ignore */ } });
     document.querySelectorAll('#cutscene').forEach(e => e.remove());
+    /* 商店弹窗句柄清理（避免跨局残留 shopOpen 闭包） */
+    if (shopOpen) {
+      const prev = shopOpen; shopOpen = null;
+      try { prev.resClose(); } catch (e) { /* ignore */ }
+    }
+    cardCache.forEach(cc => cancelCashTween(cc.cashEl));
     const to = $('#toasts'); if (to) to.innerHTML = '';
     ntReset();            // 播报条队列清空（新局/回菜单不残留上局事件）
     auctionClose(true);   // 重开/回菜单时随手拆掉拍卖大厅
-    /* 残留弹窗一并拆除并归零计数：main.restart/backToMenu 直接清空 #modal-root 时不会走 close()，
-     * modalOpen 会永久 >0 → 新一局里点格子/悬停地契全部失效（对抗性审查 #R1） */
+    modalStack.length = 0;
     const mr = $('#modal-root'); if (mr) mr.innerHTML = '';
     modalOpen = 0;
+    setSideOpen(false);
+    setTbMenuOpen(false);
     hideDeedHover();
+    syncResignBtn();
   }
 
   /* 游戏速度（1 / 1.6 / 2.4）持久化：重开、再来一局、联机开局都沿用玩家上次的选择 */
@@ -2130,11 +2619,7 @@ html.stage-short #ah-rps{font-size:12px}
     try { const v = parseFloat(localStorage.getItem('df_speed')); return SPEED_STEPS.indexOf(v) >= 0 ? v : 1; } catch (e) { return 1; }
   }
 
-  /* ================= 移动端 HUD（纯表现层：玩家面板抽屉开关 / 触控按压态；不触碰对局逻辑） =================
-   * ≤1099px 时 #side 由 CSS 变为右侧抽屉（style.css 移动端段），这里只负责：
-   *   - 往顶栏注入 👥 开关（#side-toggle，≥1100px 由 CSS 隐藏）
-   *   - body.side-open 类切换：点开关 / 点抽屉外部 / Esc
-   *   - .t-press 按压态（委托 pointerdown），与 :active 等价，兜底 iOS 上 :active 偶发不触发 */
+  /* ================= 移动端 HUD（玩家抽屉 / 顶栏折叠菜单 / 未读提示 / 触控按压态） ================= */
   let _mobileHudDone = false;
   function isSideOpen() {
     return !!(document.body && document.body.classList && document.body.classList.contains('side-open'));
@@ -2144,6 +2629,20 @@ html.stage-short #ah-rps{font-size:12px}
     document.body.classList.toggle('side-open', !!v);
     const t = document.getElementById('side-toggle');
     if (t && t.setAttribute) t.setAttribute('aria-expanded', v ? 'true' : 'false');
+    if (v) {
+      unreadChat = false;
+      setTbMenuOpen(false);
+      if (t) t.classList.remove('has-alert');
+    }
+  }
+  function isTbMenuOpen() {
+    return !!(document.body && document.body.classList && document.body.classList.contains('tb-menu-open'));
+  }
+  function setTbMenuOpen(v) {
+    if (!document.body || !document.body.classList) return;
+    document.body.classList.toggle('tb-menu-open', !!v);
+    const b = document.getElementById('tb-more');
+    if (b && b.setAttribute) b.setAttribute('aria-expanded', v ? 'true' : 'false');
   }
   function mountMobileHud() {
     if (_mobileHudDone) return;
@@ -2162,16 +2661,55 @@ html.stage-short #ah-rps{font-size:12px}
         });
         bar.appendChild(b);
       }
-      /* 点抽屉外部 / Esc 关闭（≥1100px 抽屉不存在，body.side-open 无副作用） */
+      const hudMe = document.getElementById('hud-me');
+      if (hudMe && !hudMe.__bound) {
+        hudMe.__bound = true;
+        hudMe.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setSideOpen(!isSideOpen());
+          try { SFX.click(); } catch (err) { /* 无声环境 */ }
+        });
+      }
+      const tbMore = document.getElementById('tb-more');
+      if (tbMore && !tbMore.__bound) {
+        tbMore.__bound = true;
+        tbMore.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setSideOpen(false);
+          setTbMenuOpen(!isTbMenuOpen());
+          try { SFX.click(); } catch (err) { /* 无声环境 */ }
+        });
+      }
+      const tbGrp = document.getElementById('tb-menu-group');
+      if (tbGrp && !tbGrp.__bound) {
+        tbGrp.__bound = true;
+        tbGrp.addEventListener('click', (e) => {
+          if (e.target && e.target.closest && e.target.closest('button')) setTbMenuOpen(false);
+        });
+      }
+      /* 监听聊天面板新增消息：抽屉收起时点亮 👥 未读红/绿点 */
+      const chatFeed = document.getElementById('chat-feed');
+      if (chatFeed && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(() => {
+          if (!isSideOpen()) {
+            unreadChat = true;
+            const t = document.getElementById('side-toggle');
+            if (t) t.classList.add('has-alert');
+          }
+        }).observe(chatFeed, { childList: true });
+      }
+      /* 点外部关闭抽屉与顶栏折叠菜单 */
       document.addEventListener('click', (e) => {
-        if (!isSideOpen()) return;
         const t = e.target;
-        if (t && t.closest && (t.closest('#side') || t.closest('#side-toggle'))) return;
-        setSideOpen(false);
+        if (isSideOpen() && !(t && t.closest && (t.closest('#side') || t.closest('#side-toggle') || t.closest('#hud-me')))) {
+          setSideOpen(false);
+        }
+        if (isTbMenuOpen() && !(t && t.closest && (t.closest('#tb-menu-group') || t.closest('#tb-more')))) {
+          setTbMenuOpen(false);
+        }
       });
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isSideOpen()) setSideOpen(false); });
       /* 触控按压态 */
-      const PRESS = '.btn, .tb-btn, .pchip, .seg button, .dp-btn, .lb-tab, .v3d-cam-btn';
+      const PRESS = '.btn, .tb-btn, .pchip, .seg button, .dp-btn, .lb-tab, .v3d-cam-btn, .hud-me';
       document.addEventListener('pointerdown', (e) => {
         const t = e.target && e.target.closest ? e.target.closest(PRESS) : null;
         if (t && !t.disabled && t.classList) t.classList.add('t-press');
@@ -2190,23 +2728,42 @@ html.stage-short #ah-rps{font-size:12px}
   function initGameScene() {
     uixStyle();
     ntReset();
+    unreadChat = false;
+    uiPropBusy = false;
     for (const k in lastMoney) delete lastMoney[k];   /* 新局现金从初值起显示，不从上局残值补间闪跳 */
+    cardCache.forEach(cc => cancelCashTween(cc.cashEl));
     buildBoard();
     buildDice();
     buildTokens();
     buildPlayersPanel();
     mountMobileHud();
     setSideOpen(false);   /* 新一局默认收起抽屉（上局可能开着回了主菜单） */
+    setTbMenuOpen(false);
     renderBlocks();
     updateTileAll();
     updateHUD();
     $('#log-feed').innerHTML = '';
     log('目标：让对手全部破产，或在回合结束时成为首富！', 'turn');
-    log('点击「掷骰子」或按空格键开始', 'dice');
+    log('点击「掷骰子」或按空格键开始（拖拽环绕视角 · 点击棋盘格查看地契）', 'dice');
     requestAnimationFrame(() => { measure(); layoutTokens(false); });
   }
 
-  /* 全局按钮 */
+  /* 认输确认流程（顶栏 🏳️ 认输按钮与 🔄 重开菜单共用） */
+  async function promptResign(cand) {
+    if (!cand) return;
+    const sure = await choice({
+      title: '🏳️ 确认认输？',
+      html: `<p><b>${safePname(cand)}</b> 将按破产处理：资产归还银行、排名垫底。</p>`,
+      choices: [{ v: true, label: '认输离场', kind: 'danger' }, { v: false, label: '再想想', kind: 'ghost' }],
+      cancelValue: false,
+    });
+    if (sure && typeof resign === 'function') {
+      const done = await resign(cand);
+      if (!done) toast('现在不能认输：请在自己回合的掷骰前，或别人的回合再试', '🚫');
+    }
+  }
+
+  /* 全局按钮 / 快捷键 / 音量联动 / 无障碍 */
   function bindChrome() {
     let lastTick = 0;
     document.addEventListener('mouseover', (e) => {
@@ -2216,92 +2773,333 @@ html.stage-short #ah-rps{font-size:12px}
         if (now - lastTick > 90) { lastTick = now; SFX.tick(); }
       }
     });
-    $('#btn-roll').addEventListener('click', tryFireRoll);
-    document.addEventListener('keydown', (e) => {
-      if (e.code === 'Space' && !e.repeat) {
-        const t = e.target;
-        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;   /* 聊天框/昵称框里打空格不掷骰 */
-        if (document.querySelector('#auction-hall:not(.ah-closing),.modal-mask.show,#cutscene.show,#reconnect.show')) return;   /* 可见覆盖层期间空格交给覆盖层 */
-        e.preventDefault(); tryFireRoll();
-      }
-      if (e.code === 'Escape' && !e.repeat) {
-        /* 自救键：清除隐藏残骸覆盖层（正常流程本就会移除，这里防任何路径的残留卡死键位门控） */
-        document.querySelectorAll('#cutscene:not(.show),#reconnect:not(.show),#auction-hall.ah-closing').forEach(function (el) { el.remove(); });
-      }
-    });
-    const syncAudioBtns = () => {
-      $('#btn-sound').textContent = SFX.isEnabled() ? '🔊' : '🔇';
-      const bb = $('#btn-bgm'); if (bb) { bb.textContent = BGM.isEnabled() ? '🎵' : '🎵'; bb.style.opacity = BGM.isEnabled() ? 1 : 0.42; }
+
+    /* —— 竖屏门禁 #rotate-gate aria-hidden 同步 —— */
+    const syncRotateGateAria = () => {
+      const rg = document.getElementById('rotate-gate');
+      if (!rg) return;
+      const cssPortrait = !!(window.matchMedia && window.matchMedia('(pointer: coarse) and (orientation: portrait)').matches);
+      const shown = !!(document.body && document.body.classList.contains('portrait-gate')) || cssPortrait;
+      rg.setAttribute('aria-hidden', shown ? 'false' : 'true');
     };
-    $('#btn-sound').addEventListener('click', () => {
+    syncRotateGateAria();
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      new MutationObserver(syncRotateGateAria).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    }
+    window.addEventListener('orientationchange', syncRotateGateAria);
+
+    /* —— 开始界面角色卡键盘无障碍 + 触屏角色简介条 —— */
+    const syncCharCardsA11y = () => {
+      const grid = document.getElementById('char-grid');
+      if (!grid) return;
+      const cards = Array.from(grid.querySelectorAll('.char-card'));
+      let selCard = null;
+      cards.forEach(c => {
+        if (!c.hasAttribute('tabindex')) c.setAttribute('tabindex', '0');
+        c.setAttribute('role', 'radio');
+        const isSel = c.classList.contains('sel');
+        c.setAttribute('aria-checked', isSel ? 'true' : 'false');
+        if (isSel) selCard = c;
+      });
+      const bar = document.getElementById('char-desc-bar');
+      if (bar) {
+        if (selCard) {
+          const nm = ($('.cc-name', selCard) || {}).textContent || '';
+          const desc = selCard.dataset.desc || '';
+          bar.innerHTML = nm ? `<b>${esc(nm)}</b>${esc(desc)}` : esc(desc);
+        } else {
+          bar.textContent = '';
+        }
+      }
+    };
+    const charGrid = document.getElementById('char-grid');
+    if (charGrid) {
+      if (typeof MutationObserver !== 'undefined') {
+        new MutationObserver(syncCharCardsA11y).observe(charGrid, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      }
+      charGrid.addEventListener('keydown', (e) => {
+        const card = e.target && e.target.closest ? e.target.closest('.char-card') : null;
+        if (!card) return;
+        const cards = Array.from(charGrid.querySelectorAll('.char-card'));
+        const i = cards.indexOf(card);
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          card.click();
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const next = cards[(i + 1) % cards.length];
+          if (next) { next.focus(); next.click(); }
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const prev = cards[(i - 1 + cards.length) % cards.length];
+          if (prev) { prev.focus(); prev.click(); }
+        }
+      });
+      setTimeout(syncCharCardsA11y, 0);
+    }
+
+    /* —— 联机加入输入框回车直连 —— */
+    ['#net-join-code', '#net-join-name'].forEach(sel => {
+      const inp = $(sel);
+      if (inp) inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const btn = $('#net-join-btn');
+          if (btn && !btn.disabled) btn.click();
+        }
+      });
+    });
+
+    /* —— 联机大厅点击背景关闭 —— */
+    const netLobby = $('#net-lobby');
+    if (netLobby) {
+      netLobby.addEventListener('click', (e) => {
+        if (e.target !== netLobby) return;
+        const closeBtn = ['#net-close', '#net-cancel', '#net-join-cancel']
+          .map(sel => $(sel))
+          .find(b => b && b.offsetParent !== null);
+        if (closeBtn) closeBtn.click();
+      });
+    }
+
+    /* —— 开始界面 & 顶栏音频控制双向同步 —— */
+    const syncAudioUI = () => {
+      const sfxOn = SFX.isEnabled();
+      const bgmOn = BGM.isEnabled();
+      const sfxVol = typeof SFX.getVolume === 'function' ? Math.round(SFX.getVolume() * 100) : 90;
+      const bgmVol = typeof BGM.getVolume === 'function' ? Math.round(BGM.getVolume() * 100) : 35;
+
+      const sb = $('#btn-sound');
+      if (sb) {
+        sb.textContent = sfxOn ? '🔊' : '🔇';
+        sb.classList.toggle('is-muted', !sfxOn);
+        sb.setAttribute('aria-pressed', sfxOn ? 'true' : 'false');
+      }
+      const bb = $('#btn-bgm');
+      if (bb) {
+        bb.textContent = '🎵';
+        bb.style.opacity = '';
+        bb.classList.toggle('is-muted', !bgmOn);
+        bb.setAttribute('aria-pressed', bgmOn ? 'true' : 'false');
+        bb.title = bgmOn ? '游戏音乐：开启（点击静音）' : '游戏音乐：已静音（点击开启）';
+      }
+      const ssSfx = $('#ss-sfx-btn');
+      if (ssSfx) {
+        ssSfx.textContent = sfxOn ? '🔊' : '🔇';
+        ssSfx.classList.toggle('is-muted', !sfxOn);
+        ssSfx.setAttribute('aria-pressed', sfxOn ? 'true' : 'false');
+      }
+      const ssBgm = $('#ss-bgm-btn');
+      if (ssBgm) {
+        ssBgm.textContent = '🎵';
+        ssBgm.classList.toggle('is-muted', !bgmOn);
+        ssBgm.setAttribute('aria-pressed', bgmOn ? 'true' : 'false');
+      }
+      const ssSfxVol = $('#ss-sfx-vol');
+      if (ssSfxVol && document.activeElement !== ssSfxVol) ssSfxVol.value = String(sfxVol);
+      const ssBgmVol = $('#ss-bgm-vol');
+      if (ssBgmVol && document.activeElement !== ssBgmVol) ssBgmVol.value = String(bgmVol);
+    };
+    if (typeof SFX.onChange === 'function') SFX.onChange(syncAudioUI);
+    if (typeof BGM.onChange === 'function') BGM.onChange(syncAudioUI);
+
+    const toggleSfx = (showToast) => {
       SFX.setEnabled(!SFX.isEnabled());
-      syncAudioBtns();
-      toast(SFX.isEnabled() ? '系统音效已开启（骰子/事件等）' : '系统音效已关闭', SFX.isEnabled() ? '🔊' : '🔇');
-    });
-    if ($('#btn-bgm')) $('#btn-bgm').addEventListener('click', () => {
+      syncAudioUI();
+      if (showToast) toast(SFX.isEnabled() ? '系统音效已开启（骰子/事件等）' : '系统音效已关闭', SFX.isEnabled() ? '🔊' : '🔇');
+    };
+    const toggleBgm = (showToast) => {
       BGM.setEnabled(!BGM.isEnabled());
-      syncAudioBtns();
-      toast(BGM.isEnabled() ? '游戏音乐已开启' : '游戏音乐已关闭', BGM.isEnabled() ? '🎵' : '🚫');
+      syncAudioUI();
+      if (showToast) toast(BGM.isEnabled() ? '游戏音乐已开启' : '游戏音乐已关闭', BGM.isEnabled() ? '🎵' : '🚫');
+    };
+
+    if ($('#btn-sound')) $('#btn-sound').addEventListener('click', () => toggleSfx(true));
+    if ($('#btn-bgm')) $('#btn-bgm').addEventListener('click', () => toggleBgm(true));
+    if ($('#ss-sfx-btn')) $('#ss-sfx-btn').addEventListener('click', () => toggleSfx(false));
+    if ($('#ss-bgm-btn')) $('#ss-bgm-btn').addEventListener('click', () => toggleBgm(false));
+    if ($('#ss-sfx-vol')) $('#ss-sfx-vol').addEventListener('input', (e) => {
+      const v = Math.max(0, Math.min(100, +e.target.value || 0)) / 100;
+      if (typeof SFX.setVolume === 'function') SFX.setVolume(v);
+      if (v > 0 && !SFX.isEnabled()) SFX.setEnabled(true);
     });
-    syncAudioBtns();
+    if ($('#ss-bgm-vol')) $('#ss-bgm-vol').addEventListener('input', (e) => {
+      const v = Math.max(0, Math.min(100, +e.target.value || 0)) / 100;
+      if (typeof BGM.setVolume === 'function') BGM.setVolume(v);
+      if (v > 0 && !BGM.isEnabled()) BGM.setEnabled(true);
+    });
+    syncAudioUI();
+
+    /* —— 统一掷骰与快捷键（Space / Escape / V / M） —— */
+    $('#btn-roll').addEventListener('click', tryFireRoll);
+
+    let muteSnap = null;
+    document.addEventListener('keydown', (e) => {
+      const t = e.target;
+      const inEditable = !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable));
+      const psaLocked = !!(window.PSA && typeof PSA.isLocked === 'function' && PSA.isLocked());
+
+      /* Escape：逐层关闭浮层（顶栏菜单 → 侧栏抽屉 → 选格模式 → 顶层可关闭弹窗 → 联机大厅 → 拍卖厅） */
+      if (e.code === 'Escape' && !e.repeat) {
+        document.querySelectorAll('#cutscene:not(.show),#reconnect:not(.show),#auction-hall.ah-closing').forEach(el => el.remove());
+        if (psaLocked) return;
+        if (isTbMenuOpen()) { e.preventDefault(); setTbMenuOpen(false); return; }
+        if (isSideOpen()) { e.preventDefault(); setSideOpen(false); return; }
+        if (picking) { e.preventDefault(); endPick(null); return; }
+        if (modalStack.length) {
+          const top = modalStack[modalStack.length - 1];
+          if (top && top.dismissible) { e.preventDefault(); top.dismiss(); return; }
+        }
+        const nl = $('#net-lobby');
+        if (nl && !nl.classList.contains('hidden')) {
+          const closeBtn = ['#net-close', '#net-cancel', '#net-join-cancel']
+            .map(sel => $(sel))
+            .find(b => b && b.offsetParent !== null);
+          if (closeBtn) { e.preventDefault(); closeBtn.click(); return; }
+        }
+        if (AH.el && !AH.el.classList.contains('ah-closing')) {
+          e.preventDefault();
+          auctionDismiss();
+          return;
+        }
+        return;
+      }
+
+      if (inEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      /* Space：统一托管本机与联机客人掷骰（尊重所有弹窗/过场/拍卖/选格/PSA/道具锁） */
+      if (e.code === 'Space' && !e.repeat) {
+        if (psaLocked || modalOpen > 0 || picking || isActionLocked()) return;
+        if (document.querySelector('#auction-hall:not(.ah-closing),.modal-mask.show,#cutscene.show,#reconnect.show,#net-lobby:not(.hidden),#pickbar.show')) return;
+        const gs = $('#game-screen');
+        if (!gs || gs.classList.contains('hidden')) return;
+        const btn = $('#btn-roll');
+        if (!btn || !btn.classList.contains('show') || btn.disabled) return;
+        e.preventDefault();
+        if (isNetGuest()) {
+          if (typeof NET !== 'undefined' && NET && NET.toHost) NET.toHost({ t: 'roll' });
+        } else {
+          tryFireRoll();
+        }
+        return;
+      }
+
+      /* V：对局中一键切换 3D 全局 / 跟随视角 */
+      if ((e.key === 'v' || e.key === 'V') && !e.repeat) {
+        if (psaLocked || modalOpen > 0) return;
+        if (document.querySelector('#auction-hall:not(.ah-closing),.modal-mask.show,#cutscene.show,#reconnect.show')) return;
+        const gs = $('#game-screen');
+        if (!gs || gs.classList.contains('hidden')) return;
+        if (window.V3D && typeof window.V3D.toggleCam === 'function') {
+          e.preventDefault();
+          window.V3D.toggleCam();
+        }
+        return;
+      }
+
+      /* M：一键切换全部声音静音 / 恢复 */
+      if ((e.key === 'm' || e.key === 'M') && !e.repeat) {
+        if (psaLocked) return;
+        e.preventDefault();
+        const anyOn = SFX.isEnabled() || BGM.isEnabled();
+        if (anyOn) {
+          muteSnap = { sfx: SFX.isEnabled(), bgm: BGM.isEnabled() };
+          if (SFX.isEnabled()) SFX.setEnabled(false);
+          if (BGM.isEnabled()) BGM.setEnabled(false);
+          toast('全部声音已静音（按 M 恢复）', '🔇');
+        } else {
+          const s = muteSnap || { sfx: true, bgm: true };
+          muteSnap = null;
+          if (s.sfx) SFX.setEnabled(true);
+          if (s.bgm) BGM.setEnabled(true);
+          toast('声音已恢复', '🔊');
+        }
+        syncAudioUI();
+      }
+    });
+
     $('#btn-speed').addEventListener('click', () => {
       const sp = G.speed >= 2.4 ? 1 : (G.speed >= 1.6 ? 2.4 : 1.6);
       applySpeed(sp);
       SFX.click();
     });
+
+    if ($('#btn-resign')) {
+      $('#btn-resign').addEventListener('click', () => {
+        const cand = getResignCandidate();
+        if (!cand) {
+          toast('请在自己回合的掷骰前，或别人的回合认输', '🚫');
+          return;
+        }
+        promptResign(cand);
+      });
+    }
+
     $('#btn-rules').addEventListener('click', () => {
       const m = buildModal(`
         <div class="m-title">📖 玩法说明</div>
         <div class="m-body rules">
-          <p><b>🌦️ 季节事件</b>：每回合随机一种全局氛围——🏗️建设周（升级 4 折）、💰收租季（租金+30%）、🧧财神日（工资翻倍），顶栏实时显示，博弈节奏常变常新。</p>
-          <p><b>🎯 胜利条件</b>：让其他玩家全部破产；或选择回合上限时，在回合数耗尽时总资产（现金+地产）排名第一。可选「不限回合」，一直角逐到场上只剩最后赢家。</p>
-          <p><b>🎲 行动</b>：轮到你时点击「掷骰子」（或按空格）。经过起点领工资 ${fmt(CFG.SALARY)}。事件过场可按空格键快速跳过。</p>
+          <p><b>🌦️ 季节事件</b>：每回合随机一种全局氛围——🏗️建设周（升级 4 折，施工令可冲 4 级）、💰收租季（租金 +30%）、🧧财神日（工资翻倍），顶栏实时显示。</p>
+          <p><b>🎯 胜利条件</b>：让其他玩家全部破产；或选择回合上限时，回合结束按<b>净资产（现金 + 地产市值含建筑 + 道具半价）</b>排名第一。</p>
+          <p><b>🎲 行动与操作</b>：轮到你时点击「掷骰子」或按 <b>空格</b>。经过起点领工资 ${fmt(CFG.SALARY)}。3D 棋盘支持<b>拖拽环绕、滚轮缩放、WASD 推镜、点击任意格子查看地契</b>；快捷键：<b>V</b> 切视角 · <b>M</b> 静音 · <b>Esc</b> 关闭弹窗/取消选格。</p>
           <p><b>⭐ 幸运格</b>：每回合随机一块地变为幸运金格，踩中立刻 +${fmt(CFG.LUCKY_REWARD)}，先到先得。</p>
-          <p><b>🏠 地产</b>：踩到无主地可购买；踩到自己的地可花钱升级（空地→小屋→洋房→大厦→城堡），等级越高租金越贵；集齐同色全部地产，空地租金翻倍。踩到别人的地要交租金（护身符可免一次）。</p>
-          <p><b>🔨 拍卖（还债专用）</b>：濒临破产变卖资产时，土地可以挂牌公开拍卖——所有对手轮流出价，底价就是银行半价、稳赚不亏，价高者得，拍卖款直接用于还债；无人接盘或无人有能力接盘时，银行会自动按半价保底回收。放弃购买不会触发拍卖。</p>
-          <p><b>🚉 车站/公共事业</b>：持有的车站越多、公司越多，租金越高（公共事业租金按骰子点数计算）。</p>
-          <p><b>🧾 税与奖池</b>：所得税、奢侈税与各类罚金进入中央公园「奖池」；踩到中央公园的人独得奖池。</p>
-          <p><b>🛒 道具</b>：踩「道具商店」购买。你的回合掷骰前可点击头像旁的道具使用：遥控骰子（指定点数）、路障（拦截路人）、护身符（免租一次）、拆迁令（拆对手一层楼）、均富卡（全场现金平均）。</p>
-          <p><b>⛓️ 监狱</b>：踩拘留所或抽中入狱卡会被警车押送入狱，可交 $2,000 保释、用出狱许可证，或蹲满 2 回合自动释放。<b>玩家在押期间，其他人经过他的地产一律免租</b>——蹲监狱的代价。</p>
-          <p><b>💀 破产</b>：付不起钱时先尝试拍卖资产，仍然不够（或选择认命）即破产出局。输定了不想陪跑？顶栏「🔄 重开」菜单里可以 <b>🏳️ 认输</b>（自己回合的掷骰前或别人的回合），按破产结算并立即看结果。</p>
+          <p><b>🏠 地产与垄断</b>：无主地可购买，自有地可升级（空地→小屋→洋房→大厦→城堡）；集齐同色全部地产，空地租金翻倍。踩到他人地产须付租（护身符可免一次，但会被强制收租令击穿）。</p>
+          <p><b>🔨 拍卖（还债专用）</b>：资不抵债清算时，土地可挂牌公开拍卖——所有对手轮流出价（底价 = 银行半价），无人接盘时银行半价回收。</p>
+          <p><b>🚉 车站 / 公共事业</b>：车站越多租金越高；公共事业按骰子点数 × 持有系数计租。</p>
+          <p><b>🧾 税与奖池</b>：所得税、奢侈税与各类罚金汇入中央公园「奖池」，踩中中央公园者独得。</p>
+          <p><b>🛒 道具体系（12 种）</b>：踩「道具商店」购买，掷骰前点击左侧道具芯片使用——🚧路障 / 🚛清障车、🔮遥控骰子（支持数字键 1–6）、🧿护身符 / 📢强制收租令、💣拆迁令 / 📋保险单 / 🏗️加急施工令、⚖️均富卡 / 🐷私房钱、🦝窃贼卡、🕵️诬陷卡。</p>
+          <p><b>⛓️ 监狱与拘留所</b>：踩「拘留所」为行政拘留（暂停 1 回合 + $500–$1,500 罚款，不可保释）；触犯刑事事件或被诬陷则押送「监狱」（可交 ${fmt(CFG.JAIL_BAIL)} 保释、用出狱许可证或蹲满 2 回合）。<b>在押期间，他人经过你的地产一律免租</b>。</p>
+          <p><b>💀 破产与认输</b>：付不起债时先变卖/拍卖资产，仍不足则破产出局。随时可在顶栏点击 <b>🏳️ 认输</b>（自己掷骰前或他人回合）按破产离场结算。</p>
         </div>
-        <div class="m-actions center"><button class="btn btn-primary">明白了</button></div>`, 'nomax');
+        <div class="m-actions center"><button class="btn btn-primary">明白了</button></div>`, 'nomax', { dismissible: true });
       $('.m-actions .btn', m.el).onclick = () => m.close();
     });
+
     $('#btn-restart').addEventListener('click', () => {
-      /* 认输候选：本机人类座位（房主排除远程座位）。唯一本机人类 → 任何时候（非自己决策弹窗中）；
-       * 同屏多人 → 只有轮到自己且正等待掷骰的那位可以认输 */
       const locals = (G.players || []).filter(p => p.alive && !p.ai && !(NET.active && NET.isRemoteSeat(p.idx)));
-      let cand = null;
-      if (typeof canResign === 'function' && !window.__netGuest) {
-        if (locals.length === 1 && canResign(locals[0])) cand = locals[0];
-        else if (locals.length > 1) { const c = G.players[G.cur]; if (c && locals.includes(c) && canResign(c)) cand = c; }
-      }
-      const guest = !!window.__netGuest;
+      const cand = getResignCandidate();
+      const guest = isNetGuest();
+      const sfxPct = typeof SFX.getVolume === 'function' ? Math.round(SFX.getVolume() * 100) : 90;
+      const bgmPct = typeof BGM.getVolume === 'function' ? Math.round(BGM.getVolume() * 100) : 35;
       const m = buildModal(`
         <div class="m-title">🔄 ${guest ? '对局菜单' : '重新开始？'}</div>
-        <div class="m-body">${guest ? '联机对局由房主控制重开；你可以返回主菜单离开房间。' : '当前对局进度将丢失。'}</div>
+        <div class="m-body">${guest ? '联机对局由房主控制重开；你可以在此调节音量或返回主菜单。' : '当前对局进度将丢失。'}
+          <div class="m-vol-box">
+            <label class="m-vol-row"><span>🔊 音效音量</span><input id="m-sfx-vol" type="range" min="0" max="100" value="${sfxPct}"><b id="m-sfx-pct">${sfxPct}%</b></label>
+            <label class="m-vol-row"><span>🎵 音乐音量</span><input id="m-bgm-vol" type="range" min="0" max="100" value="${bgmPct}"><b id="m-bgm-pct">${bgmPct}%</b></label>
+          </div>
+        </div>
         <div class="m-actions center">
           ${guest ? '' : '<button class="btn btn-primary" id="rs-yes">重新开始</button>'}
-          ${(!guest && locals.length && !G.over) ? `<button class="btn btn-resign" id="rs-resign" ${cand ? '' : 'disabled'} title="${cand ? `${pname(cand)} 认输离场，按破产结算` : '请在自己回合的掷骰前（或别人的回合）认输'}">🏳️ 认输${cand && locals.length > 1 ? `（${pname(cand)}）` : ''}</button>` : ''}
+          ${(!guest && locals.length && !G.over) ? `<button class="btn btn-resign" id="rs-resign" ${cand ? '' : 'disabled'} title="${cand ? `${esc(plainPname(cand))} 认输离场，按破产结算` : '请在自己回合的掷骰前（或别人的回合）认输'}">🏳️ 认输${cand && locals.length > 1 ? `（${safePname(cand)}）` : ''}</button>` : ''}
           <button class="btn btn-ghost" id="rs-menu">🏠 返回主菜单</button>
           <button class="btn btn-ghost" id="rs-no">继续游戏</button>
-        </div>`, 'nomax');
+        </div>`, 'nomax', { dismissible: true });
+      const sv = $('#m-sfx-vol', m.el), sp = $('#m-sfx-pct', m.el);
+      if (sv) sv.oninput = () => {
+        const v = Math.max(0, Math.min(100, +sv.value || 0));
+        if (sp) sp.textContent = v + '%';
+        if (typeof SFX.setVolume === 'function') SFX.setVolume(v / 100);
+        if (v > 0 && !SFX.isEnabled()) SFX.setEnabled(true);
+      };
+      const bv = $('#m-bgm-vol', m.el), bp = $('#m-bgm-pct', m.el);
+      if (bv) bv.oninput = () => {
+        const v = Math.max(0, Math.min(100, +bv.value || 0));
+        if (bp) bp.textContent = v + '%';
+        if (typeof BGM.setVolume === 'function') BGM.setVolume(v / 100);
+        if (v > 0 && !BGM.isEnabled()) BGM.setEnabled(true);
+      };
       const yes = $('#rs-yes', m.el); if (yes) yes.onclick = () => { m.close(); main.restart(); };
       const rs = $('#rs-resign', m.el);
-      if (rs) rs.onclick = async () => {
+      if (rs) rs.onclick = () => {
         if (!cand) return;
         m.close();
-        const sure = await choice({ title: '🏳️ 确认认输？', html: `<p><b>${pname(cand)}</b> 将按破产处理：资产归还银行、排名垫底。</p>`,
-          choices: [{ v: true, label: '认输离场', kind: 'danger' }, { v: false, label: '再想想', kind: 'ghost' }] });
-        if (sure && typeof resign === 'function') {
-          const done = await resign(cand);
-          if (!done) toast('现在不能认输：请在自己回合的掷骰前，或别人的回合再试', '🚫');
-        }
+        promptResign(cand);
       };
       $('#rs-menu', m.el).onclick = () => { m.close(); main.backToMenu(); };
       $('#rs-no', m.el).onclick = () => m.close();
     });
+
     $('#btn-menu').addEventListener('click', () => {
       const m = buildModal(`
         <div class="m-title">🏠 返回主菜单？</div>
@@ -2309,11 +3107,20 @@ html.stage-short #ah-rps{font-size:12px}
         <div class="m-actions center">
           <button class="btn btn-danger" id="bm-yes">返回主菜单</button>
           <button class="btn btn-ghost" id="bm-no">继续游戏</button>
-        </div>`, 'nomax');
+        </div>`, 'nomax', { dismissible: true });
       $('#bm-yes', m.el).onclick = () => { m.close(); main.backToMenu(); };
       $('#bm-no', m.el).onclick = () => m.close();
     });
-    window.addEventListener('resize', () => { measure(); renderBlocks(); });
+
+    let resizeTimer = 0;
+    window.addEventListener('resize', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = 0;
+        syncRotateGateAria();
+        if (!is3d()) { measure(); renderBlocks(); }
+      }, 120);
+    });
     $('#btn-cancel-pick').addEventListener('click', () => endPick(null));
   }
 
@@ -2325,7 +3132,7 @@ html.stage-short #ah-rps{font-size:12px}
     rideStart, rideEnd, splash, auctionPrompt, cancelRollFor, tileFx, fireworkAtTile, propFanfare, arrestCutscene, abortTransient,
     showLeaderboard, showCareer, refreshCareerBadge,
     auctionOpen, auctionTurn, auctionBid, auctionPass, auctionGavel, auctionClose, auctionJoinAsk, auctionRps,
-    setTokenHidden, cashFlowHTML,
+    setTokenHidden, cashFlowHTML, syncActionLocks,
     applySpeed, loadSpeed, propTargetFilter, propPlayerFilter, propHasTarget, fireRemoteRoll, rollPending,
     pickTile, endPick,
     set onPick(fn) { pickHook = typeof fn === 'function' ? fn : null; },
@@ -2334,3 +3141,4 @@ html.stage-short #ah-rps{font-size:12px}
     get auctionHallOpen() { return !!AH.el; },
   };
 })();
+
