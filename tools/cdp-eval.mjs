@@ -20,15 +20,30 @@ ws.onmessage = ev => {
   const m = JSON.parse(ev.data);
   if (m.id && pending.has(m.id)) {
     const p = pending.get(m.id); pending.delete(m.id);
-    m.error ? p.rej(new Error(m.error.message)) : p.res(m.result);
+    if (m.error) p.rej(new Error(m.error.message)); else p.res(m.result);
   }
 };
+ws.onerror = err => {
+  console.error('WS-ERR', err && err.message ? err.message : 'connection failed');
+  process.exit(1);
+};
 ws.onopen = async () => {
+  let code = 0;
   try {
     const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
-    const v = r.result && r.result.value;
-    console.log(typeof v === 'string' ? v : JSON.stringify(v));
-  } catch (e) { console.error('EVAL-ERR', e.message); }
-  ws.close(); process.exit(0);
+    if (r.exceptionDetails) {
+      const msg = (r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text || 'exception';
+      console.error('EVAL-EXCEPTION', msg);
+      code = 1;
+    } else {
+      const v = r.result && r.result.value;
+      console.log(typeof v === 'string' ? v : JSON.stringify(v));
+    }
+  } catch (e) {
+    console.error('EVAL-ERR', e.message);
+    code = 1;
+  }
+  ws.close();
+  process.exit(code);
 };
 setTimeout(() => { console.error('TIMEOUT'); process.exit(1); }, 20000);

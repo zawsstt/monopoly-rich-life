@@ -3,10 +3,9 @@
  * 用法:SUPABASE_SERVICE_KEY=xxx node tools/upload-assets.mjs [--check]
  *   --check 只校验远端对象存在与大小,不上传
  * 同名同大小跳过,断点续传安全;结尾输出差异报告。 */
-import { createHash } from 'node:crypto';
 import { readdir, stat, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { argv, env, exit, cwd } from 'node:process';
+import { argv, env, exit } from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 /* 以脚本自身位置定位项目根（tools/ 的上级），免疫任意 cwd 启动 */
@@ -22,6 +21,7 @@ const MIME = {
   '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon',
   '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav',
   '.mp4': 'video/mp4', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json',
+  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
 };
 
 if (!KEY) { console.error('缺少 SUPABASE_SERVICE_KEY 环境变量'); exit(1); }
@@ -65,7 +65,7 @@ async function upload(path, bytes, type) {
 let nUp = 0, nSkip = 0, nFail = 0;
 const failures = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function tryN(fn, n, tag) {
+async function tryN(fn, n) {
   let lastErr;
   for (let i = 0; i < n; i++) {
     try { return await fn(); } catch (e) { lastErr = e; await sleep(400 * (i + 1)); }   // 抖动网络:短退避重试
@@ -79,11 +79,11 @@ for (const root of ROOTS) {
     const rel = relative('.', f).split(sep).join('/');
     try {
       const s = await stat(f);
-      const remote = await tryN(() => remoteInfo(rel), 3, 'head');
+      const remote = await tryN(() => remoteInfo(rel), 3);
       if (remote && remote.size === s.size) { nSkip++; continue; }   // 已存在同大小,跳过
       if (CHECK_ONLY) { console.log(`  差异: ${rel} (本地 ${s.size} / 远端 ${remote ? remote.size : '无'})`); nUp++; continue; }
       const buf = await readFile(f);
-      await tryN(() => upload(rel, buf, MIME[(rel.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase()] || 'application/octet-stream'), 3, 'post');
+      await tryN(() => upload(rel, buf, MIME[(rel.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase()] || 'application/octet-stream'), 3);
       console.log(`  上传: ${rel} (${(s.size / 1024).toFixed(0)} KB)`);
       nUp++;
     } catch (e) {
